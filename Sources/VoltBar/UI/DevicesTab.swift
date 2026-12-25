@@ -1,0 +1,249 @@
+import SwiftUI
+
+struct DevicesTab: View {
+    @EnvironmentObject private var monitor: BatteryMonitor
+    @EnvironmentObject private var peripherals: PeripheralMonitor
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var uiState: UIState
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var hiddenSet: Set<String> { Set(settings.hiddenDeviceIDs) }
+    private var pinnedSet: Set<String> { Set(settings.pinnedDeviceIDs) }
+
+    private var visibleDevices: [PeripheralDevice] {
+        let filtered = uiState.showHiddenDevices
+            ? peripherals.devices
+            : peripherals.devices.filter { !hiddenSet.contains($0.id) }
+        return filtered.sorted { a, b in
+            let aPin = pinnedSet.contains(a.id)
+            let bPin = pinnedSet.contains(b.id)
+            if aPin != bPin { return aPin }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+
+    private var hiddenCount: Int {
+        settings.hiddenDeviceIDs.count
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Connected & Nearby")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                if peripherals.isScanning {
+                    HStack(spacing: 4) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("Scanning")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Button {
+                    peripherals.refreshNow()
+                } label: {
+                    let hovered = uiState.hoveredControl == "dev.refresh"
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(hovered ? Color.primary : Color.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            colorScheme == .dark ? Color.white.opacity(hovered ? 0.14 : 0.06) : Color.black.opacity(hovered ? 0.10 : 0.04),
+                            in: Circle()
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .onHover { uiState.hoveredControl = $0 ? "dev.refresh" : (uiState.hoveredControl == "dev.refresh" ? nil : uiState.hoveredControl) }
+                .help("Rescan devices")
+            }
+
+            // Mac itself
+            VoltCard(cornerRadius: 13, padding: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "laptopcomputer")
+                        .font(.system(size: 20))
+                        .foregroundStyle(VoltPalette.batteryAccent(for: monitor.snapshot))
+                        .frame(width: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("This Mac")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(monitor.snapshot.statusLabel)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    levelBadge(percent: monitor.snapshot.hasBattery ? monitor.snapshot.percent : nil, charging: monitor.snapshot.isCharging)
+                }
+            }
+
+            if visibleDevices.isEmpty {
+                VoltCard(cornerRadius: 13, padding: 16) {
+                    VStack(spacing: 6) {
+                        Image(systemName: "airpodspro")
+                            .font(.system(size: 24))
+                            .foregroundStyle(.secondary)
+                        Text(emptyTitle)
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Pair Magic accessories or open your AirPods case nearby. VoltBar listens only while this tab is open.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                ForEach(visibleDevices) { device in
+                    deviceCard(device)
+                }
+                Text("Right-click a device to pin or hide it.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 4)
+            }
+
+            if hiddenCount > 0 {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        uiState.showHiddenDevices.toggle()
+                    }
+                } label: {
+                    let hovered = uiState.hoveredControl == "dev.hidden"
+                    HStack(spacing: 5) {
+                        Image(systemName: uiState.showHiddenDevices ? "eye.slash" : "eye")
+                            .font(.system(size: 10.5))
+                        Text(uiState.showHiddenDevices ? "Hide \(hiddenCount) Hidden" : "Show \(hiddenCount) Hidden")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(hovered ? Color.primary : Color.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(
+                        Color.primary.opacity(hovered ? 0.08 : 0.04),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { uiState.hoveredControl = $0 ? "dev.hidden" : (uiState.hoveredControl == "dev.hidden" ? nil : uiState.hoveredControl) }
+            }
+        }
+    }
+
+    private var emptyTitle: String {
+        switch peripherals.bluetoothState {
+        case .poweredOff: return "Bluetooth is Off"
+        case .unauthorized: return "Bluetooth Access Needed"
+        default: return "No Accessories Found Yet"
+        }
+    }
+
+    private func deviceCard(_ device: PeripheralDevice) -> some View {
+        let isPinned = pinnedSet.contains(device.id)
+        let isHidden = hiddenSet.contains(device.id)
+
+        return VoltCard(cornerRadius: 13, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Image(systemName: device.kind.systemImage)
+                        .font(.system(size: 18))
+                        .foregroundStyle(isHidden ? .tertiary : .primary)
+                        .frame(width: 28)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 4) {
+                            if isPinned {
+                                Image(systemName: "pin.fill")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            Text(device.name)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(isHidden ? .secondary : .primary)
+                        }
+                        Text(isHidden ? "\(device.source) · Hidden" : device.source)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let pct = device.batteryPercent {
+                        levelBadge(percent: pct, charging: false)
+                    }
+                }
+
+                if device.leftPercent != nil || device.rightPercent != nil || device.casePercent != nil {
+                    HStack(spacing: 8) {
+                        if let l = device.leftPercent {
+                            miniPodBadge(label: "L", percent: l, charging: device.leftCharging)
+                        }
+                        if let r = device.rightPercent {
+                            miniPodBadge(label: "R", percent: r, charging: device.rightCharging)
+                        }
+                        if let c = device.casePercent {
+                            miniPodBadge(label: "Case", percent: c, charging: device.caseCharging)
+                        }
+                    }
+                }
+            }
+        }
+        .opacity(isHidden ? 0.65 : 1.0)
+        .contextMenu {
+            Button(isPinned ? "Unpin" : "Pin to Top") {
+                togglePin(device.id)
+            }
+            Button(isHidden ? "Unhide Device" : "Hide Device") {
+                toggleHide(device.id)
+            }
+        }
+    }
+
+    private func togglePin(_ id: String) {
+        if let idx = settings.pinnedDeviceIDs.firstIndex(of: id) {
+            settings.pinnedDeviceIDs.remove(at: idx)
+        } else {
+            settings.pinnedDeviceIDs.append(id)
+        }
+    }
+
+    private func toggleHide(_ id: String) {
+        if let idx = settings.hiddenDeviceIDs.firstIndex(of: id) {
+            settings.hiddenDeviceIDs.remove(at: idx)
+        } else {
+            settings.hiddenDeviceIDs.append(id)
+        }
+    }
+
+    private func levelBadge(percent: Int?, charging: Bool) -> some View {
+        HStack(spacing: 3) {
+            if charging {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.green)
+            }
+            Text(percent.map { "\($0)%" } ?? "AC")
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle((percent ?? 100) <= 20 ? .red : .primary)
+        }
+    }
+
+    private func miniPodBadge(label: String, percent: Int, charging: Bool) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text("\(percent)%")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+            if charging {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(.green)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+    }
+}

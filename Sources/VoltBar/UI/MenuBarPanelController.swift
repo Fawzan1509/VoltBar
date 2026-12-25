@@ -1,0 +1,417 @@
+import AppKit
+import Combine
+import SwiftUI
+
+final class MenuBarPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+final class MenuBarPanelController: NSObject {
+    private let statusItem: NSStatusItem
+    private let panel: MenuBarPanel
+    private let settings: AppSettings
+    private let uiState: UIState
+    private let monitor: BatteryMonitor
+    private let history: HistoryStore
+    private let healthLog: HealthLogStore
+    private let sleepTracker: SleepDrainTracker
+    private let peripherals: PeripheralMonitor
+    private let processEnergy: ProcessEnergyMonitor
+    private let keepAwake: KeepAwakeManager
+    private let onRefresh: () -> Void
+    private var hotKey: GlobalHotKey?
+
+    private var cancellables = Set<AnyCancellable>()
+    private var eventMonitor: Any?
+    private var localKeyMonitor: Any?
+    private let panelWidth: CGFloat = 356
+    private let panelHeight: CGFloat = 532
+
+    init(
+        settings: AppSettings,
+        uiState: UIState,
+        monitor: BatteryMonitor,
+        history: HistoryStore,
+        healthLog: HealthLogStore,
+        sleepTracker: SleepDrainTracker,
+        peripherals: PeripheralMonitor,
+        processEnergy: ProcessEnergyMonitor,
+        keepAwake: KeepAwakeManager,
+        onRefresh: @escaping () -> Void
+    ) {
+        self.settings = settings
+        self.uiState = uiState
+        self.monitor = monitor
+        self.history = history
+        self.healthLog = healthLog
+        self.sleepTracker = sleepTracker
+        self.peripherals = peripherals
+        self.processEnergy = processEnergy
+        self.keepAwake = keepAwake
+        self.onRefresh = onRefresh
+
+        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.panel = MenuBarPanel(
+            contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+
+        super.init()
+        configurePanel()
+        configureStatusItem()
+        configureHotKey()
+        bindUpdates()
+    }
+
+    private func configurePanel() {
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.isMovableByWindowBackground = false
+        panel.appearance = settings.appearanceMode.nsAppearance
+
+        let rootView = PopoverRootView(onRefresh: onRefresh, onClose: { [weak self] in
+            self?.closePanel()
+        })
+        .environmentObject(settings)
+        .environmentObject(uiState)
+        .environmentObject(monitor)
+        .environmentObject(history)
+        .environmentObject(healthLog)
+        .environmentObject(sleepTracker)
+        .environmentObject(peripherals)
+        .environmentObject(processEnergy)
+        .environmentObject(keepAwake)
+
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        panel.contentView = hosting
+    }
+
+    private func configureStatusItem() {
+        guard let button = statusItem.button else { return }
+        button.target = self
+        button.action = #selector(handleStatusItemClick(_:))
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        updateStatusItem(with: monitor.snapshot)
+    }
+
+    private func configureHotKey() {
+        hotKey = GlobalHotKey { [weak self] in
+            self?.togglePanel()
+        }
+        hotKey?.setEnabled(settings.globalShortcutEnabled)
+    }
+
+    private func bindUpdates() {
+        monitor.$snapshot
+            .receive(on: RunLoop.main)
+            .sink { [weak self] snap in
+                self?.updateStatusItem(with: snap)
+            }
+            .store(in: &cancellables)
+
+        settings.$menuBarMode
+            .receive(on: RunLoop.main)
+            .sink { [weak self] mode in
+                guard let self else { return }
+                self.monitor.setMenuBarRequiresFastPolling(mode.requiresFastPolling)
+                self.updateStatusItem(with: self.monitor.snapshot)
+            }
+            .store(in: &cancellables)
+
+        settings.$menuBarIconStyle
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updateStatusItem(with: self.monitor.snapshot)
+            }
+            .store(in: &cancellables)
+
+        settings.$timeEstimateMode
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updateStatusItem(with: self.monitor.snapshot)
+            }
+            .store(in: &cancellables)
+
+        settings.$tempUnit
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updateStatusItem(with: self.monitor.snapshot)
+            }
+            .store(in: &cancellables)
+
+        settings.$appearanceMode
+            .receive(on: RunLoop.main)
+            .sink { [weak self] mode in
+                self?.panel.appearance = mode.nsAppearance
+            }
+            .store(in: &cancellables)
+
+        settings.$globalShortcutEnabled
+            .receive(on: RunLoop.main)
+            .sink { [weak self] enabled in
+                self?.hotKey?.setEnabled(enabled)
+            }
+            .store(in: &cancellables)
+    }
+
+    private func updateStatusItem(with snap: BatterySnapshot) {
+        guard let button = statusItem.button else { return }
+        let icon = MenuBarIconRenderer.render(
+            style: settings.menuBarIconStyle,
+            snapshot: snap,
+            menuBarMode: settings.menuBarMode
+        )
+        let watts = snap.smcSystemPowerW ?? abs(snap.batteryPowerW)
+        let gap = "\u{2009}" // subtle ~4 pt optical gap beside the 18 pt template icon
+
+        switch settings.menuBarMode {
+        case .icon:
+            button.image = icon
+            button.imagePosition = .imageOnly
+            button.title = ""
+        case .percent:
+            button.image = nil
+            button.imagePosition = .noImage
+            button.title = snap.hasBattery ? "\(snap.percent)%" : "AC"
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .medium)
+        case .iconAndPercent:
+            button.image = icon
+            button.imagePosition = .imageLeading
+            button.title = snap.hasBattery ? "\(gap)\(snap.percent)%" : "\(gap)AC"
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        case .watts:
+            button.image = icon
+            button.imagePosition = .imageLeading
+            button.title = String(format: "%@%.1fW", gap, watts)
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        case .timeRemaining:
+            button.image = icon
+            button.imagePosition = .imageLeading
+            let txt = snap.compactTimeText(mode: settings.timeEstimateMode) ?? (snap.hasBattery ? "\(snap.percent)%" : "AC")
+            button.title = "\(gap)\(txt)"
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        case .clockTime:
+            button.image = icon
+            button.imagePosition = .imageLeading
+            let txt = snap.projectedClockTime(mode: settings.timeEstimateMode).map { "→ \($0)" } ?? (snap.hasBattery ? "\(snap.percent)%" : "AC")
+            button.title = "\(gap)\(txt)"
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        case .temperature:
+            button.image = icon
+            button.imagePosition = .imageLeading
+            if let temp = snap.effectiveTemperatureC {
+                button.title = "\(gap)\(settings.tempUnit.format(temp, decimals: 0))"
+            } else {
+                button.title = snap.hasBattery ? "\(gap)\(snap.percent)%" : "\(gap)AC"
+            }
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        case .iconPercentWatts:
+            button.image = icon
+            button.imagePosition = .imageLeading
+            if snap.hasBattery {
+                button.title = String(format: "%@%d%% · %.1fW", gap, snap.percent, watts)
+            } else {
+                button.title = String(format: "%@%.1fW", gap, watts)
+            }
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        }
+    }
+
+    @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseUp || (event?.modifierFlags.contains(.control) == true)
+        if isRightClick {
+            if panel.isVisible {
+                closePanel()
+            }
+            showContextMenu(relativeTo: sender)
+        } else {
+            togglePanel()
+        }
+    }
+
+    private func showContextMenu(relativeTo button: NSStatusBarButton) {
+        let menu = NSMenu()
+        let snap = monitor.snapshot
+
+        let estSuffix = snap.effectiveTimeEstimateText(mode: settings.timeEstimateMode).map { " · \($0)" } ?? ""
+        let headerTitle = snap.hasBattery
+            ? "\(snap.percent)% — \(snap.statusLabel)\(estSuffix)"
+            : snap.statusLabel
+        let headerItem = NSMenuItem(title: headerTitle, action: nil, keyEquivalent: "")
+        headerItem.isEnabled = false
+        menu.addItem(headerItem)
+        menu.addItem(.separator())
+
+        // Keep Awake submenu
+        let awakeItem = NSMenuItem(title: "Keep Awake", action: nil, keyEquivalent: "")
+        let awakeSub = NSMenu()
+        for mode in AwakeMode.allCases {
+            let mi = NSMenuItem(title: mode.title, action: #selector(selectKeepAwakeMode(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = mode.rawValue
+            mi.state = (keepAwake.mode == mode) ? .on : .off
+            awakeSub.addItem(mi)
+        }
+        awakeItem.submenu = awakeSub
+        menu.addItem(awakeItem)
+
+        let glassItem = NSMenuItem(title: settings.liquidGlassEnabled ? "Switch to Solid Theme" : "Switch to Liquid Glass", action: #selector(toggleLiquidGlass), keyEquivalent: "")
+        glassItem.target = self
+        menu.addItem(glassItem)
+
+        menu.addItem(.separator())
+
+        let settingsItem = NSMenuItem(title: "Open macOS Battery Settings…", action: #selector(openMacOSBatterySettings), keyEquivalent: "")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        let refreshItem = NSMenuItem(title: "Refresh Now", action: #selector(refreshAction), keyEquivalent: "r")
+        refreshItem.target = self
+        menu.addItem(refreshItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "Quit VoltBar", action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        statusItem.menu = menu
+        button.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    @objc private func selectKeepAwakeMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = AwakeMode(rawValue: raw) else { return }
+        keepAwake.setMode(mode)
+    }
+
+    @objc private func toggleLiquidGlass() {
+        settings.liquidGlassEnabled.toggle()
+    }
+
+    @objc private func openMacOSBatterySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Battery-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func refreshAction() {
+        onRefresh()
+    }
+
+    @objc private func quitApp() {
+        NSApplication.shared.terminate(nil)
+    }
+
+    @objc private func togglePanel() {
+        if panel.isVisible {
+            closePanel()
+        } else {
+            openPanel()
+        }
+    }
+
+    func openPanel() {
+        guard let button = statusItem.button,
+              let btnWindow = button.window else { return }
+
+        let btnFrame = btnWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        let screen = btnWindow.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        var originX = btnFrame.midX - panelWidth / 2.0
+        originX = max(visibleFrame.minX + 10, min(originX, visibleFrame.maxX - panelWidth - 10))
+        let originY = btnFrame.minY - panelHeight - 6
+
+        panel.setFrame(NSRect(x: originX, y: originY, width: panelWidth, height: panelHeight), display: true)
+        panel.alphaValue = 0
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+        }
+
+        monitor.setPopoverOpen(true)
+        processEnergy.start()
+        if settings.selectedTab == .devices {
+            peripherals.start()
+        }
+        if uiState.sleepBlockersExpanded {
+            keepAwake.refreshSleepBlockers()
+        }
+        installMonitors()
+    }
+
+    func closePanel() {
+        removeMonitors()
+        monitor.setPopoverOpen(false)
+        processEnergy.stop()
+        peripherals.stop()
+        uiState.hoveredTab = nil
+        uiState.hoveredControl = nil
+        uiState.scrubbedSampleID = nil
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.12
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            self?.panel.orderOut(nil)
+        })
+    }
+
+    private func installMonitors() {
+        removeMonitors()
+        eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self, self.panel.isVisible else { return }
+            self.closePanel()
+        }
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.panel.isVisible else { return event }
+            if event.keyCode == 53 { // Esc
+                self.closePanel()
+                return nil
+            }
+            if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+               let chars = event.charactersIgnoringModifiers?.lowercased() {
+                switch chars {
+                case "1": self.settings.selectedTab = .overview; return nil
+                case "2": self.settings.selectedTab = .history; return nil
+                case "3": self.settings.selectedTab = .devices; return nil
+                case "4": self.settings.selectedTab = .power; return nil
+                case "5": self.settings.selectedTab = .settings; return nil
+                case "r": self.onRefresh(); return nil
+                default: break
+                }
+            }
+            return event
+        }
+    }
+
+    private func removeMonitors() {
+        if let m = eventMonitor {
+            NSEvent.removeMonitor(m)
+            eventMonitor = nil
+        }
+        if let m = localKeyMonitor {
+            NSEvent.removeMonitor(m)
+            localKeyMonitor = nil
+        }
+    }
+}

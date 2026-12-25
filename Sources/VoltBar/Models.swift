@@ -1,0 +1,662 @@
+import AppKit
+import Foundation
+import SwiftUI
+
+enum AppTab: String, CaseIterable, Identifiable {
+    case overview
+    case history
+    case devices
+    case power
+    case settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .overview: return "Overview"
+        case .history: return "History"
+        case .devices: return "Devices"
+        case .power: return "Power"
+        case .settings: return "Settings"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .overview: return "battery.100percent"
+        case .history: return "chart.xyaxis.line"
+        case .devices: return "airpodspro"
+        case .power: return "bolt.fill"
+        case .settings: return "slider.horizontal.3"
+        }
+    }
+}
+
+enum MenuBarDisplayMode: String, CaseIterable, Identifiable {
+    case icon
+    case percent
+    case iconAndPercent
+    case watts
+    case timeRemaining
+    case clockTime
+    case temperature
+    case iconPercentWatts
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .icon: return "Icon"
+        case .percent: return "%"
+        case .iconAndPercent: return "Icon + %"
+        case .watts: return "Watts"
+        case .timeRemaining: return "Time"
+        case .clockTime: return "Clock"
+        case .temperature: return "Temp"
+        case .iconPercentWatts: return "% + W"
+        }
+    }
+
+    var requiresFastPolling: Bool {
+        self == .watts || self == .iconPercentWatts
+    }
+}
+
+enum MenuBarIconStyle: String, CaseIterable, Identifiable {
+    case voltRing
+    case voltBolt
+    case powerGauge
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .voltRing: return "Ring"
+        case .voltBolt: return "Bolt"
+        case .powerGauge: return "Gauge"
+        }
+    }
+}
+
+enum TimeEstimateMode: String, CaseIterable, Identifiable {
+    case smoothed
+    case macosNative
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .smoothed: return "Smoothed"
+        case .macosNative: return "macOS Native"
+        }
+    }
+}
+
+enum LiquidGlassVariant: String, CaseIterable, Identifiable {
+    case regular
+    case clear
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .regular: return "Regular"
+        case .clear: return "Clear"
+        }
+    }
+}
+
+enum AppearanceMode: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+enum TempUnit: String, CaseIterable, Identifiable {
+    case celsius
+    case fahrenheit
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .celsius: return "°C"
+        case .fahrenheit: return "°F"
+        }
+    }
+
+    func value(_ celsius: Double) -> Double {
+        switch self {
+        case .celsius: return celsius
+        case .fahrenheit: return celsius * 9.0 / 5.0 + 32.0
+        }
+    }
+
+    func format(_ celsius: Double, decimals: Int = 1) -> String {
+        let v = value(celsius)
+        switch self {
+        case .celsius:
+            return String(format: "%.\(decimals)f°C", v)
+        case .fahrenheit:
+            return String(format: "%.\(decimals)f°F", v)
+        }
+    }
+}
+
+enum HistoryMetric: String, CaseIterable, Identifiable {
+    case charge
+    case power
+    case temp
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .charge: return "Charge %"
+        case .power: return "Power (W)"
+        case .temp: return "Temp"
+        }
+    }
+}
+
+enum AwakeMode: String, CaseIterable, Identifiable {
+    case off
+    case mac
+    case display
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .mac: return "Mac"
+        case .display: return "Display"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .off: return "moon.zzz"
+        case .mac: return "cup.and.saucer.fill"
+        case .display: return "sun.max.fill"
+        }
+    }
+}
+
+enum AwakeDuration: String, CaseIterable, Identifiable {
+    case min30
+    case hour1
+    case hour2
+    case indefinite
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .min30: return "30m"
+        case .hour1: return "1h"
+        case .hour2: return "2h"
+        case .indefinite: return "∞"
+        }
+    }
+
+    var seconds: TimeInterval? {
+        switch self {
+        case .min30: return 30 * 60
+        case .hour1: return 60 * 60
+        case .hour2: return 2 * 60 * 60
+        case .indefinite: return nil
+        }
+    }
+}
+
+struct SleepBlocker: Identifiable, Equatable {
+    var id: String { "\(pid)-\(processName)-\(assertion)" }
+    var pid: Int
+    var processName: String
+    var assertion: String
+    var reason: String
+}
+
+struct PendingSleepSnapshot: Codable, Equatable {
+    var timestamp: Date
+    var percent: Int
+    var currentChargemAh: Int
+    var isPluggedIn: Bool
+}
+
+struct SleepSession: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var sleepStart: Date
+    var wakeTime: Date
+    var startPercent: Int
+    var endPercent: Int
+    var percentLost: Int
+    var mAhLost: Int
+    var durationSeconds: TimeInterval
+
+    var drainRatePerHour: Double {
+        let hours = durationSeconds / 3600.0
+        guard hours > 0 else { return 0 }
+        return Double(percentLost) / hours
+    }
+
+    var formattedDuration: String {
+        let totalMins = Int((durationSeconds / 60.0).rounded())
+        let h = totalMins / 60
+        let m = totalMins % 60
+        if h > 0 { return "\(h)h \(m)m" }
+        return "\(m)m"
+    }
+}
+
+struct ChargeSession: Codable, Equatable {
+    var startTime: Date
+    var endTime: Date
+    var startPercent: Int
+    var endPercent: Int
+    var averageWatts: Double
+    var peakTempC: Double?
+
+    var gainedPercent: Int { max(0, endPercent - startPercent) }
+
+    var formattedDuration: String {
+        let totalMins = max(1, Int((endTime.timeIntervalSince(startTime) / 60.0).rounded()))
+        let h = totalMins / 60
+        let m = totalMins % 60
+        if h > 0 { return "\(h)h \(m)m" }
+        return "\(m)m"
+    }
+
+    func summaryText(tempUnit: TempUnit) -> String {
+        let tempPart = peakTempC.map { " · peak \(tempUnit.format($0, decimals: 1))" } ?? ""
+        return String(format: "+%d%% in %@ · avg %.0fW%@", gainedPercent, formattedDuration, averageWatts, tempPart)
+    }
+}
+
+struct HealthLogEntry: Codable, Identifiable, Equatable {
+    var id: String { date }
+    var date: String
+    var macosHealthPercent: Int?
+    var rawHealthPercent: Int?
+    var fullChargeMah: Int
+    var designMah: Int
+    var cycleCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case date
+        case macosHealthPercent = "macos_health_percent"
+        case rawHealthPercent = "raw_health_percent"
+        case fullChargeMah = "full_charge_mah"
+        case designMah = "design_mah"
+        case cycleCount = "cycle_count"
+    }
+
+    var displayHealth: Int? {
+        macosHealthPercent ?? rawHealthPercent
+    }
+}
+
+struct EnergyConsumer: Identifiable, Equatable {
+    var id: pid_t { pid }
+    var pid: pid_t
+    var name: String
+    var cpuPercent: Double
+    var icon: NSImage?
+
+    static func == (lhs: EnergyConsumer, rhs: EnergyConsumer) -> Bool {
+        lhs.pid == rhs.pid && lhs.name == rhs.name && lhs.cpuPercent == rhs.cpuPercent
+    }
+}
+
+struct PowerAdapterInfo: Equatable {
+    var watts: Int = 0
+    var name: String = ""
+    var voltageV: Double = 0
+    var amperageA: Double = 0
+}
+
+struct BatterySnapshot: Equatable {
+    var timestamp: Date = Date()
+    var hasBattery: Bool = true
+    var percent: Int = 0
+    var isCharging: Bool = false
+    var isPluggedIn: Bool = false
+    var isFullyCharged: Bool = false
+    var isLowPowerMode: Bool = false
+    var thermalState: ProcessInfo.ThermalState = .nominal
+    var timeToEmptyMinutes: Int?
+    var timeToFullMinutes: Int?
+    var smoothedTimeToEmptyMinutes: Int?
+    var isPowerDeficit: Bool = false
+    var manufactureDate: Date? = nil
+
+    var designCapacitymAh: Int = 0
+    var currentChargemAh: Int = 0
+    var nominalCapacitymAh: Int = 0
+    var rawMaxCapacitymAh: Int = 0
+    var appleHealthPercent: Int?
+    var cycleCount: Int = 0
+    var designCycleCount: Int = 1000
+
+    var voltageV: Double = 0
+    var amperageA: Double = 0
+    var temperatureC: Double?
+
+    var smcAvailable: Bool = false
+    var smcVoltageV: Double?
+    var smcAmperageA: Double?
+    var smcSystemPowerW: Double?
+    var smcTemperatureC: Double?
+    var fanRPMs: [Int] = []
+
+    var adapter: PowerAdapterInfo?
+
+    var effectiveTemperatureC: Double? {
+        smcTemperatureC ?? temperatureC
+    }
+
+    var effectiveVoltageV: Double {
+        if let v = smcVoltageV, v > 5.0, v < 30.0 { return v }
+        return voltageV
+    }
+
+    var effectiveAmperageA: Double {
+        if let a = smcAmperageA { return a }
+        return amperageA
+    }
+
+    var batteryPowerW: Double {
+        effectiveVoltageV * effectiveAmperageA
+    }
+
+    var rawHealthPercent: Int? {
+        guard designCapacitymAh > 0 else { return nil }
+        let maxCap = rawMaxCapacitymAh > 0 ? rawMaxCapacitymAh : nominalCapacitymAh
+        guard maxCap > 0 else { return nil }
+        return min(100, Int((Double(maxCap) / Double(designCapacitymAh) * 100.0).rounded()))
+    }
+
+    var headlineHealthPercent: Int? {
+        appleHealthPercent ?? rawHealthPercent
+    }
+
+    var batteryAgeText: String? {
+        guard let mfg = manufactureDate else { return nil }
+        let comps = Calendar.current.dateComponents([.year, .month], from: mfg, to: Date())
+        let yrs = comps.year ?? 0
+        let mos = comps.month ?? 0
+        guard yrs >= 0, mos >= 0, yrs < 25 else { return nil }
+        let dateLabel = mfg.formatted(.dateTime.month(.abbreviated).year())
+        if yrs > 0 && mos > 0 { return "\(yrs) yr \(mos) mo · \(dateLabel)" }
+        if yrs > 0 { return "\(yrs) yr · \(dateLabel)" }
+        return "\(max(1, mos)) mo · \(dateLabel)"
+    }
+
+    var statusLabel: String {
+        if !hasBattery { return "On AC Power" }
+        if isFullyCharged && isPluggedIn { return "Fully Charged" }
+        if isCharging { return "Charging" }
+        if isPluggedIn { return "Power Adapter" }
+        return "On Battery"
+    }
+
+    func effectiveTimeEstimateMinutes(mode: TimeEstimateMode) -> Int? {
+        if isCharging, let mins = timeToFullMinutes, mins > 0, mins < 24 * 60 { return mins }
+        if !isPluggedIn {
+            if mode == .smoothed, let sm = smoothedTimeToEmptyMinutes, sm > 0, sm < 48 * 60 {
+                return sm
+            }
+            if let mins = timeToEmptyMinutes, mins > 0, mins < 48 * 60 {
+                return mins
+            }
+        }
+        return nil
+    }
+
+    func effectiveTimeEstimateText(mode: TimeEstimateMode) -> String? {
+        guard let mins = effectiveTimeEstimateMinutes(mode: mode) else { return nil }
+        if isCharging { return "\(formatDuration(mins)) until full" }
+        return "\(formatDuration(mins)) remaining"
+    }
+
+    func compactTimeText(mode: TimeEstimateMode) -> String? {
+        guard let mins = effectiveTimeEstimateMinutes(mode: mode) else { return nil }
+        return String(format: "%d:%02d", mins / 60, mins % 60)
+    }
+
+    func projectedClockTime(mode: TimeEstimateMode) -> String? {
+        guard let mins = effectiveTimeEstimateMinutes(mode: mode) else { return nil }
+        let target = Date().addingTimeInterval(TimeInterval(mins * 60))
+        return target.formatted(.dateTime.hour().minute())
+    }
+
+    func projectedClockLabel(mode: TimeEstimateMode) -> String? {
+        guard let clock = projectedClockTime(mode: mode) else { return nil }
+        return isCharging ? "Full ~\(clock)" : "Empty ~\(clock)"
+    }
+
+    private func formatDuration(_ minutes: Int) -> String {
+        let h = minutes / 60
+        let m = minutes % 60
+        if h > 0 { return "\(h)h \(m)m" }
+        return "\(m)m"
+    }
+}
+
+struct HistorySample: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var timestamp: Date
+    var percent: Int
+    var isPluggedIn: Bool
+    var isCharging: Bool
+    var powerW: Double
+    var temperatureC: Double?
+    var healthPercent: Int?
+}
+
+enum PeripheralKind: String, Equatable {
+    case airPods
+    case headphones
+    case mouse
+    case keyboard
+    case trackpad
+    case other
+
+    var systemImage: String {
+        switch self {
+        case .airPods: return "airpodspro"
+        case .headphones: return "headphones"
+        case .mouse: return "computermouse.fill"
+        case .keyboard: return "keyboard.fill"
+        case .trackpad: return "rectangle.and.hand.point.up.left.filled"
+        case .other: return "dot.radiowaves.left.and.right"
+        }
+    }
+}
+
+struct PeripheralDevice: Identifiable, Equatable {
+    var id: String
+    var name: String
+    var kind: PeripheralKind
+    var batteryPercent: Int?
+    var leftPercent: Int?
+    var rightPercent: Int?
+    var casePercent: Int?
+    var leftCharging: Bool = false
+    var rightCharging: Bool = false
+    var caseCharging: Bool = false
+    var source: String
+    var lastSeen: Date = Date()
+}
+
+/// Non-persisted interactive UI state (kept in ObservableObject to avoid SwiftUI @State macro dependency on CLT).
+final class UIState: ObservableObject {
+    @Published var hoveredTab: AppTab? = nil
+    @Published var hoveredControl: String? = nil
+    @Published var sleepBlockersExpanded: Bool = false
+    @Published var scrubbedSampleID: UUID? = nil
+    @Published var historyMetric: HistoryMetric = .charge
+    @Published var showHiddenDevices: Bool = false
+    @Published var reportCopied: Bool = false
+    @Published var powerBudgetExpanded: Bool = false
+    @Published var powerBudgetHours: Int = 4
+}
+
+final class AppSettings: ObservableObject {
+    private let defaults = UserDefaults.standard
+
+    @Published var liquidGlassEnabled: Bool {
+        didSet { defaults.set(liquidGlassEnabled, forKey: "vb.liquidGlassEnabled") }
+    }
+    @Published var liquidGlassVariant: LiquidGlassVariant {
+        didSet { defaults.set(liquidGlassVariant.rawValue, forKey: "vb.liquidGlassVariant") }
+    }
+    @Published var dynamicGlassTint: Bool {
+        didSet { defaults.set(dynamicGlassTint, forKey: "vb.dynamicGlassTint") }
+    }
+    @Published var appearanceMode: AppearanceMode {
+        didSet { defaults.set(appearanceMode.rawValue, forKey: "vb.appearanceMode") }
+    }
+    @Published var menuBarMode: MenuBarDisplayMode {
+        didSet { defaults.set(menuBarMode.rawValue, forKey: "vb.menuBarMode") }
+    }
+    @Published var menuBarIconStyle: MenuBarIconStyle {
+        didSet { defaults.set(menuBarIconStyle.rawValue, forKey: "vb.menuBarIconStyle") }
+    }
+    @Published var timeEstimateMode: TimeEstimateMode {
+        didSet { defaults.set(timeEstimateMode.rawValue, forKey: "vb.timeEstimateMode") }
+    }
+    @Published var tempUnit: TempUnit {
+        didSet { defaults.set(tempUnit.rawValue, forKey: "vb.tempUnit") }
+    }
+    @Published var unplugReminderEnabled: Bool {
+        didSet { defaults.set(unplugReminderEnabled, forKey: "vb.unplugReminderEnabled") }
+    }
+    @Published var unplugTargetPercent: Int {
+        didSet { defaults.set(unplugTargetPercent, forKey: "vb.unplugTargetPercent") }
+    }
+    @Published var lowBatteryAlertEnabled: Bool {
+        didSet { defaults.set(lowBatteryAlertEnabled, forKey: "vb.lowBatteryAlertEnabled") }
+    }
+    @Published var lowBatteryThreshold: Int {
+        didSet { defaults.set(lowBatteryThreshold, forKey: "vb.lowBatteryThreshold") }
+    }
+    @Published var heatAlertEnabled: Bool {
+        didSet { defaults.set(heatAlertEnabled, forKey: "vb.heatAlertEnabled") }
+    }
+    @Published var heatThresholdC: Double {
+        didSet { defaults.set(heatThresholdC, forKey: "vb.heatThresholdC") }
+    }
+    @Published var sleepDrainAlertEnabled: Bool {
+        didSet { defaults.set(sleepDrainAlertEnabled, forKey: "vb.sleepDrainAlertEnabled") }
+    }
+    @Published var sleepDrainThreshold: Int {
+        didSet { defaults.set(sleepDrainThreshold, forKey: "vb.sleepDrainThreshold") }
+    }
+    @Published var keepAwakeMinBatteryEnabled: Bool {
+        didSet { defaults.set(keepAwakeMinBatteryEnabled, forKey: "vb.keepAwakeMinBatteryEnabled") }
+    }
+    @Published var keepAwakeMinBatteryPercent: Int {
+        didSet { defaults.set(keepAwakeMinBatteryPercent, forKey: "vb.keepAwakeMinBatteryPercent") }
+    }
+    @Published var pinnedDeviceIDs: [String] {
+        didSet { defaults.set(pinnedDeviceIDs, forKey: "vb.pinnedDeviceIDs") }
+    }
+    @Published var hiddenDeviceIDs: [String] {
+        didSet { defaults.set(hiddenDeviceIDs, forKey: "vb.hiddenDeviceIDs") }
+    }
+    @Published var globalShortcutEnabled: Bool {
+        didSet { defaults.set(globalShortcutEnabled, forKey: "vb.globalShortcutEnabled") }
+    }
+    @Published var showClockTimeEstimate: Bool {
+        didSet { defaults.set(showClockTimeEstimate, forKey: "vb.showClockTimeEstimate") }
+    }
+    @Published var floatingHudAlertsEnabled: Bool {
+        didSet { defaults.set(floatingHudAlertsEnabled, forKey: "vb.floatingHudAlertsEnabled") }
+    }
+
+    @Published var selectedTab: AppTab = .overview
+    @Published var historyRangeHours: Int = 24
+    @Published var exportMessage: String? = nil
+    @Published var launchAtLogin: Bool = false
+    @Published var loginStatusNote: String? = nil
+
+    init() {
+        defaults.register(defaults: [
+            "vb.liquidGlassEnabled": true,
+            "vb.liquidGlassVariant": LiquidGlassVariant.regular.rawValue,
+            "vb.dynamicGlassTint": false,
+            "vb.appearanceMode": AppearanceMode.system.rawValue,
+            "vb.menuBarMode": MenuBarDisplayMode.iconAndPercent.rawValue,
+            "vb.menuBarIconStyle": MenuBarIconStyle.voltRing.rawValue,
+            "vb.timeEstimateMode": TimeEstimateMode.smoothed.rawValue,
+            "vb.tempUnit": TempUnit.celsius.rawValue,
+            "vb.unplugReminderEnabled": true,
+            "vb.unplugTargetPercent": 80,
+            "vb.lowBatteryAlertEnabled": true,
+            "vb.lowBatteryThreshold": 20,
+            "vb.heatAlertEnabled": true,
+            "vb.heatThresholdC": 42.0,
+            "vb.sleepDrainAlertEnabled": true,
+            "vb.sleepDrainThreshold": 5,
+            "vb.keepAwakeMinBatteryEnabled": true,
+            "vb.keepAwakeMinBatteryPercent": 20,
+            "vb.pinnedDeviceIDs": [String](),
+            "vb.hiddenDeviceIDs": [String](),
+            "vb.globalShortcutEnabled": false,
+            "vb.showClockTimeEstimate": true,
+            "vb.floatingHudAlertsEnabled": false
+        ])
+
+        self.liquidGlassEnabled = defaults.bool(forKey: "vb.liquidGlassEnabled")
+        self.liquidGlassVariant = LiquidGlassVariant(rawValue: defaults.string(forKey: "vb.liquidGlassVariant") ?? "") ?? .regular
+        self.dynamicGlassTint = defaults.bool(forKey: "vb.dynamicGlassTint")
+        self.appearanceMode = AppearanceMode(rawValue: defaults.string(forKey: "vb.appearanceMode") ?? "") ?? .system
+        self.menuBarMode = MenuBarDisplayMode(rawValue: defaults.string(forKey: "vb.menuBarMode") ?? "") ?? .iconAndPercent
+        self.menuBarIconStyle = MenuBarIconStyle(rawValue: defaults.string(forKey: "vb.menuBarIconStyle") ?? "") ?? .voltRing
+        self.timeEstimateMode = TimeEstimateMode(rawValue: defaults.string(forKey: "vb.timeEstimateMode") ?? "") ?? .smoothed
+        self.tempUnit = TempUnit(rawValue: defaults.string(forKey: "vb.tempUnit") ?? "") ?? .celsius
+        self.unplugReminderEnabled = defaults.bool(forKey: "vb.unplugReminderEnabled")
+        self.unplugTargetPercent = defaults.integer(forKey: "vb.unplugTargetPercent")
+        self.lowBatteryAlertEnabled = defaults.bool(forKey: "vb.lowBatteryAlertEnabled")
+        self.lowBatteryThreshold = defaults.integer(forKey: "vb.lowBatteryThreshold")
+        self.heatAlertEnabled = defaults.bool(forKey: "vb.heatAlertEnabled")
+        self.heatThresholdC = defaults.double(forKey: "vb.heatThresholdC")
+        self.sleepDrainAlertEnabled = defaults.bool(forKey: "vb.sleepDrainAlertEnabled")
+        self.sleepDrainThreshold = defaults.integer(forKey: "vb.sleepDrainThreshold")
+        self.keepAwakeMinBatteryEnabled = defaults.bool(forKey: "vb.keepAwakeMinBatteryEnabled")
+        self.keepAwakeMinBatteryPercent = defaults.integer(forKey: "vb.keepAwakeMinBatteryPercent")
+        self.pinnedDeviceIDs = defaults.stringArray(forKey: "vb.pinnedDeviceIDs") ?? []
+        self.hiddenDeviceIDs = defaults.stringArray(forKey: "vb.hiddenDeviceIDs") ?? []
+        self.globalShortcutEnabled = defaults.bool(forKey: "vb.globalShortcutEnabled")
+        self.showClockTimeEstimate = defaults.bool(forKey: "vb.showClockTimeEstimate")
+        self.floatingHudAlertsEnabled = defaults.bool(forKey: "vb.floatingHudAlertsEnabled")
+    }
+}

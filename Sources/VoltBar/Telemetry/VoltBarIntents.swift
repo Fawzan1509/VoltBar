@@ -1,0 +1,135 @@
+import AppIntents
+import Foundation
+
+/// Lightweight weak-reference bridge allowing AppIntents to read live state without opening windows.
+enum VoltBarIntentBridge {
+    static weak var monitor: BatteryMonitor?
+    static weak var keepAwake: KeepAwakeManager?
+    static weak var settings: AppSettings?
+}
+
+@available(macOS 14.0, *)
+enum KeepAwakeModeOption: String, AppEnum {
+    case off
+    case mac
+    case display
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Keep Awake Mode"
+
+    static var caseDisplayRepresentations: [KeepAwakeModeOption: DisplayRepresentation] = [
+        .off: "Off",
+        .mac: "Keep Mac Awake",
+        .display: "Keep Display Awake"
+    ]
+
+    var awakeMode: AwakeMode {
+        switch self {
+        case .off: return .off
+        case .mac: return .mac
+        case .display: return .display
+        }
+    }
+}
+
+@available(macOS 14.0, *)
+struct GetBatteryStatusIntent: AppIntent {
+    static var title: LocalizedStringResource = "Get Battery Status"
+    static var description = IntentDescription("Returns VoltBar's live charge percentage, charging state, power draw, temperature, and time remaining.")
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        guard let monitor = VoltBarIntentBridge.monitor else {
+            let msg = "VoltBar is not currently running."
+            return .result(value: msg, dialog: IntentDialog(stringLiteral: msg))
+        }
+        let mode = VoltBarIntentBridge.settings?.timeEstimateMode ?? .smoothed
+        let s = monitor.snapshot
+        let watts = s.smcSystemPowerW ?? abs(s.batteryPowerW)
+        let tempText = s.effectiveTemperatureC.map { String(format: "%.1f°C", $0) } ?? "N/A"
+        let mins = s.effectiveTimeEstimateMinutes(mode: mode)
+        let minsText = mins.map { "\($0) min" } ?? "N/A"
+
+        let summary = "Charge: \(s.percent)% | Plugged In: \(s.isPluggedIn) | Charging: \(s.isCharging) | Power: \(String(format: "%.1f W", watts)) | Temp: \(tempText) | Remaining: \(minsText)"
+        return .result(value: summary, dialog: IntentDialog(stringLiteral: summary))
+    }
+}
+
+@available(macOS 14.0, *)
+struct GetBatteryHealthIntent: AppIntent {
+    static var title: LocalizedStringResource = "Get Battery Health"
+    static var description = IntentDescription("Returns macOS and raw battery health percentages, cycle count, and capacity in mAh.")
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        guard let monitor = VoltBarIntentBridge.monitor else {
+            let msg = "VoltBar is not currently running."
+            return .result(value: msg, dialog: IntentDialog(stringLiteral: msg))
+        }
+        let s = monitor.snapshot
+        let macH = s.appleHealthPercent.map { "\($0)%" } ?? "N/A"
+        let rawH = s.rawHealthPercent.map { "\($0)%" } ?? "N/A"
+        let full = s.rawMaxCapacitymAh > 0 ? s.rawMaxCapacitymAh : s.nominalCapacitymAh
+        let summary = "macOS Health: \(macH) | Raw Health: \(rawH) | Cycles: \(s.cycleCount) | Capacity: \(full) / \(s.designCapacitymAh) mAh"
+        return .result(value: summary, dialog: IntentDialog(stringLiteral: summary))
+    }
+}
+
+@available(macOS 14.0, *)
+struct SetKeepAwakeIntent: AppIntent {
+    static var title: LocalizedStringResource = "Set Keep Awake"
+    static var description = IntentDescription("Sets VoltBar Keep Awake mode (Off, Mac, or Display) with an optional duration in minutes.")
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "Mode")
+    var mode: KeepAwakeModeOption
+
+    @Parameter(title: "Duration (minutes)")
+    var durationMinutes: Int?
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        guard let keepAwake = VoltBarIntentBridge.keepAwake else {
+            return .result(dialog: "VoltBar is not currently running.")
+        }
+        let selectedMode = mode.awakeMode
+        let mins = durationMinutes
+        await MainActor.run {
+            if let mins, mins > 0 {
+                let dur: AwakeDuration
+                if mins <= 30 { dur = .min30 }
+                else if mins <= 60 { dur = .hour1 }
+                else if mins <= 120 { dur = .hour2 }
+                else { dur = .indefinite }
+                keepAwake.setDuration(dur)
+            } else {
+                keepAwake.setDuration(.indefinite)
+            }
+            keepAwake.setMode(selectedMode)
+        }
+        let label = selectedMode == .off ? "Keep Awake turned off." : "Keep Awake set to \(selectedMode.title)."
+        return .result(dialog: IntentDialog(stringLiteral: label))
+    }
+}
+
+@available(macOS 14.0, *)
+struct VoltBarShortcutsProvider: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: GetBatteryStatusIntent(),
+            phrases: ["Get battery status in \(.applicationName)"],
+            shortTitle: "Battery Status",
+            systemImageName: "bolt.circle"
+        )
+        AppShortcut(
+            intent: GetBatteryHealthIntent(),
+            phrases: ["Get battery health in \(.applicationName)"],
+            shortTitle: "Battery Health",
+            systemImageName: "heart.circle"
+        )
+        AppShortcut(
+            intent: SetKeepAwakeIntent(),
+            phrases: ["Set Keep Awake in \(.applicationName)"],
+            shortTitle: "Set Keep Awake",
+            systemImageName: "cup.and.saucer.fill"
+        )
+    }
+}

@@ -1,0 +1,353 @@
+import ServiceManagement
+import SwiftUI
+
+struct SettingsTab: View {
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var monitor: BatteryMonitor
+    @EnvironmentObject private var uiState: UIState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Appearance & Liquid Glass")
+            VoltCard(cornerRadius: 14, padding: 12, tint: .accentColor, interactive: true) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("Liquid Glass", systemImage: "sparkles")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Text(glassAvailabilityNote)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.liquidGlassEnabled.animation(.spring(response: 0.3, dampingFraction: 0.8)))
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.small)
+                    }
+
+                    if settings.liquidGlassEnabled {
+                        Divider().opacity(0.4)
+                        HStack {
+                            Text("Glass Style")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Picker("", selection: $settings.liquidGlassVariant) {
+                                ForEach(LiquidGlassVariant.allCases) { v in
+                                    Text(v.title).tag(v)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 140)
+                        }
+
+                        HStack {
+                            Text("Adaptive Battery Tint")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Toggle("", isOn: $settings.dynamicGlassTint)
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                                .controlSize(.mini)
+                        }
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("Theme")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("", selection: $settings.appearanceMode) {
+                            ForEach(AppearanceMode.allCases) { m in
+                                Text(m.title).tag(m)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 170)
+                    }
+                }
+            }
+
+            SectionLabel(text: "Menu Bar")
+            VoltCard(cornerRadius: 14, padding: 12) {
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Display Style")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        LazyVGrid(columns: [
+                            GridItem(.flexible(), spacing: 6),
+                            GridItem(.flexible(), spacing: 6),
+                            GridItem(.flexible(), spacing: 6),
+                            GridItem(.flexible(), spacing: 6)
+                        ], spacing: 6) {
+                            ForEach(MenuBarDisplayMode.allCases) { mode in
+                                let selected = settings.menuBarMode == mode
+                                let key = "mb.\(mode.rawValue)"
+                                let hovered = uiState.hoveredControl == key
+                                Button {
+                                    settings.menuBarMode = mode
+                                } label: {
+                                    Text(mode.title)
+                                        .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 5)
+                                        .foregroundStyle(selected ? .white : .primary)
+                                        .background(
+                                            selected ? Color.accentColor : Color.primary.opacity(hovered ? 0.12 : 0.06),
+                                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        )
+                                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .onHover { uiState.hoveredControl = $0 ? key : (uiState.hoveredControl == key ? nil : uiState.hoveredControl) }
+                            }
+                        }
+                    }
+                    Divider().opacity(0.4)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Icon Style")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            ForEach(MenuBarIconStyle.allCases) { style in
+                                let selected = settings.menuBarIconStyle == style
+                                let key = "mbicon.\(style.rawValue)"
+                                let hovered = uiState.hoveredControl == key
+                                let preview = MenuBarIconRenderer.render(
+                                    style: style,
+                                    snapshot: monitor.snapshot,
+                                    menuBarMode: settings.menuBarMode
+                                )
+                                Button {
+                                    settings.menuBarIconStyle = style
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(nsImage: preview)
+                                            .renderingMode(.template)
+                                            .resizable()
+                                            .interpolation(.high)
+                                            .frame(width: 15, height: 15)
+                                        Text(style.title)
+                                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .foregroundStyle(selected ? .white : .primary)
+                                    .background(
+                                        selected ? Color.accentColor : Color.primary.opacity(hovered ? 0.12 : 0.06),
+                                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .onHover { uiState.hoveredControl = $0 ? key : (uiState.hoveredControl == key ? nil : uiState.hoveredControl) }
+                            }
+                        }
+                    }
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("Temperature Unit")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("", selection: $settings.tempUnit) {
+                            ForEach(TempUnit.allCases) { u in
+                                Text(u.title).tag(u)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 96)
+                    }
+                }
+            }
+
+            SectionLabel(text: "Alerts & Safety")
+            VoltCard(cornerRadius: 14, padding: 12) {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        Text("Low Battery (\(settings.lowBatteryThreshold)%)")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.lowBatteryAlertEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    if settings.lowBatteryAlertEnabled {
+                        Slider(value: Binding(
+                            get: { Double(settings.lowBatteryThreshold) },
+                            set: { settings.lowBatteryThreshold = Int($0.rounded()) }
+                        ), in: 10...40, step: 5)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("High Temp (\(settings.tempUnit.format(settings.heatThresholdC, decimals: 0)))")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.heatAlertEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    if settings.heatAlertEnabled {
+                        Slider(value: $settings.heatThresholdC, in: 35...50, step: 1)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("Sleep Drain Alert (\(settings.sleepDrainThreshold)%)")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.sleepDrainAlertEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    if settings.sleepDrainAlertEnabled {
+                        Slider(value: Binding(
+                            get: { Double(settings.sleepDrainThreshold) },
+                            set: { settings.sleepDrainThreshold = Int($0.rounded()) }
+                        ), in: 3...15, step: 1)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("Keep Awake Cutoff (\(settings.keepAwakeMinBatteryPercent)%)")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.keepAwakeMinBatteryEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    if settings.keepAwakeMinBatteryEnabled {
+                        Slider(value: Binding(
+                            get: { Double(settings.keepAwakeMinBatteryPercent) },
+                            set: { settings.keepAwakeMinBatteryPercent = Int($0.rounded()) }
+                        ), in: 10...40, step: 5)
+                    }
+                    Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Floating HUD Alerts")
+                                .font(.system(size: 11.5))
+                            Text("Show Glass alert pill below menu bar")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.floatingHudAlertsEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                }
+            }
+
+            SectionLabel(text: "General")
+            VoltCard(cornerRadius: 14, padding: 12) {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        Text("Time Estimate")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("", selection: $settings.timeEstimateMode) {
+                            ForEach(TimeEstimateMode.allCases) { m in
+                                Text(m.title).tag(m)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 170)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Wall-Clock Estimate")
+                                .font(.system(size: 11.5))
+                            Text("Show Empty ~2:45 AM / Full ~11:20 PM")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.showClockTimeEstimate)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Global Shortcut (⌥⌘V)")
+                                .font(.system(size: 11.5))
+                            Text("Toggle popover from anywhere")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.globalShortcutEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("Launch at Login")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { settings.launchAtLogin },
+                            set: { enabled in
+                                do {
+                                    if enabled {
+                                        try SMAppService.mainApp.register()
+                                    } else {
+                                        try SMAppService.mainApp.unregister()
+                                    }
+                                    settings.launchAtLogin = enabled
+                                    settings.loginStatusNote = nil
+                                } catch {
+                                    settings.loginStatusNote = "Move VoltBar.app to /Applications to enable."
+                                }
+                            }
+                        ))
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                    }
+                    if let note = settings.loginStatusNote {
+                        Text(note)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
+            Text("VoltBar uses public Apple frameworks and read-only SMC telemetry—no root helper, sudoers rules, or private frameworks.")
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 4)
+        }
+    }
+
+    private var glassAvailabilityNote: String {
+        if #available(macOS 26.0, *) {
+            return "Native NSGlassEffectView active"
+        }
+        return "Vibrancy material fallback (macOS < 26)"
+    }
+}

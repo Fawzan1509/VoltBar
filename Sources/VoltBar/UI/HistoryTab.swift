@@ -1,0 +1,545 @@
+import AppKit
+import Charts
+import SwiftUI
+import UniformTypeIdentifiers
+
+private struct PluggedSpan: Identifiable {
+    var id: Date { start }
+    var start: Date
+    var end: Date
+}
+
+private struct PowerSourceSplit {
+    var batterySeconds: TimeInterval
+    var acSeconds: TimeInterval
+
+    var totalSeconds: TimeInterval { batterySeconds + acSeconds }
+    var batteryFraction: CGFloat {
+        totalSeconds > 0 ? CGFloat(batterySeconds / totalSeconds) : 0
+    }
+
+    static func format(_ seconds: TimeInterval) -> String {
+        let mins = Int((seconds / 60.0).rounded())
+        let h = mins / 60
+        let m = mins % 60
+        if h > 0 && m > 0 { return "\(h)h \(m)m" }
+        if h > 0 { return "\(h)h" }
+        return "\(m)m"
+    }
+}
+
+struct HistoryTab: View {
+    @EnvironmentObject private var history: HistoryStore
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var uiState: UIState
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var samples: [HistorySample] {
+        history.filtered(hours: settings.historyRangeHours)
+    }
+
+    private var scrubbedSample: HistorySample? {
+        guard let id = uiState.scrubbedSampleID else { return nil }
+        return samples.first(where: { $0.id == id })
+    }
+
+    private var pluggedSpans: [PluggedSpan] {
+        var spans: [PluggedSpan] = []
+        var openStart: Date? = nil
+        for s in samples {
+            if s.isPluggedIn {
+                if openStart == nil { openStart = s.timestamp }
+            } else if let start = openStart {
+                spans.append(PluggedSpan(start: start, end: s.timestamp))
+                openStart = nil
+            }
+        }
+        if let start = openStart, let last = samples.last {
+            spans.append(PluggedSpan(start: start, end: last.timestamp))
+        }
+        return spans
+    }
+
+    /// Computes total awake time on battery vs AC, ignoring large sleep gaps (> 15 min).
+    private var sourceSplit: PowerSourceSplit {
+        var batt: TimeInterval = 0
+        var ac: TimeInterval = 0
+        let maxGap: TimeInterval = 900 // 15 min sleep-gap cutoff
+        guard samples.count >= 2 else { return PowerSourceSplit(batterySeconds: 0, acSeconds: 0) }
+        for i in 1..<samples.count {
+            let prev = samples[i - 1]
+            let cur = samples[i]
+            let dt = cur.timestamp.timeIntervalSince(prev.timestamp)
+            guard dt > 0, dt <= maxGap else { continue }
+            if prev.isPluggedIn {
+                ac += dt
+            } else {
+                batt += dt
+            }
+        }
+        return PowerSourceSplit(batterySeconds: batt, acSeconds: ac)
+    }
+
+    private var metricColor: Color {
+        switch uiState.historyMetric {
+        case .charge: return .green
+        case .power: return .blue
+        case .temp: return .orange
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack {
+                Text("Battery Timeline")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                pillSwitcher(
+                    items: [(1, "1h"), (6, "6h"), (24, "24h"), (24 * 7, "7d")],
+                    selected: settings.historyRangeHours,
+                    idPrefix: "hrng"
+                ) { newVal in
+                    settings.historyRangeHours = newVal
+                    uiState.scrubbedSampleID = nil
+                }
+                .frame(width: 148)
+            }
+
+            // Multi-metric picker
+            pillSwitcher(
+                items: HistoryMetric.allCases.map { ($0, $0.title) },
+                selected: uiState.historyMetric,
+                idPrefix: "hmet"
+            ) { newVal in
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    uiState.historyMetric = newVal
+                }
+            }
+
+            VoltCard(cornerRadius: 14, padding: 12) {
+                if samples.count < 2 {
+                    VStack(spacing: 6) {
+                        Image(systemName: "chart.xyaxis.line")
+                            .font(.system(size: 24))
+                            .foregroundStyle(.secondary)
+                        Text("Collecting samples…")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("VoltBar logs your charge every 5 minutes and on plug changes.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 164)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            if let s = scrubbedSample {
+                                scrubCallout(s)
+                            } else {
+                                Text(chartHeaderLabel)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                HStack(spacing: 4) {
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(Color.green.opacity(0.22))
+                                        .frame(width: 8, height: 8)
+                                    Text("Plugged in")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                        .frame(height: 18)
+
+                        chartView
+                            .frame(height: 146)
+                            .padding(.trailing, 8)
+                    }
+                }
+            }
+
+            if !samples.isEmpty {
+                summaryRow
+            }
+
+            if sourceSplit.totalSeconds >= 60 {
+                sourceSplitBar(sourceSplit)
+            }
+
+            VoltCard(cornerRadius: 13, padding: 11) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Local History")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(settings.exportMessage ?? "\(history.samples.count) total sample(s) saved locally")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        exportCSV()
+                    } label: {
+                        let hovered = uiState.hoveredControl == "hist.export"
+                        Text("Export CSV")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                Color.primary.opacity(hovered ? 0.14 : 0.08),
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { uiState.hoveredControl = $0 ? "hist.export" : (uiState.hoveredControl == "hist.export" ? nil : uiState.hoveredControl) }
+                }
+            }
+        }
+    }
+
+    private var chartHeaderLabel: String {
+        switch uiState.historyMetric {
+        case .charge: return "Charge Level (%)"
+        case .power: return "Power Draw (W)"
+        case .temp: return "Temperature (\(settings.tempUnit.title))"
+        }
+    }
+
+    private func metricValue(for sample: HistorySample) -> Double? {
+        switch uiState.historyMetric {
+        case .charge: return Double(sample.percent)
+        case .power: return sample.powerW
+        case .temp: return sample.temperatureC.map { settings.tempUnit.value($0) }
+        }
+    }
+
+    private var yDomain: ClosedRange<Double> {
+        switch uiState.historyMetric {
+        case .charge:
+            return 0...100
+        case .power:
+            let maxW = max(10.0, (samples.map(\.powerW).max() ?? 10.0) * 1.15)
+            return 0...maxW
+        case .temp:
+            let vals = samples.compactMap { $0.temperatureC.map { settings.tempUnit.value($0) } }
+            let lo = (vals.min() ?? settings.tempUnit.value(20)) - 2
+            let hi = (vals.max() ?? settings.tempUnit.value(45)) + 2
+            return lo...max(lo + 5, hi)
+        }
+    }
+
+    private var chartView: some View {
+        let domain = yDomain
+        let plotted = samples.compactMap { s -> (sample: HistorySample, value: Double)? in
+            guard let v = metricValue(for: s) else { return nil }
+            return (s, v)
+        }
+
+        return Chart {
+            // Subtle background shading for plugged-in intervals
+            ForEach(pluggedSpans) { span in
+                RectangleMark(
+                    xStart: .value("Start", span.start),
+                    xEnd: .value("End", span.end),
+                    yStart: .value("Min", domain.lowerBound),
+                    yEnd: .value("Max", domain.upperBound)
+                )
+                .foregroundStyle(Color.green.opacity(colorScheme == .dark ? 0.11 : 0.08))
+            }
+
+            ForEach(plotted, id: \.sample.id) { item in
+                AreaMark(
+                    x: .value("Time", item.sample.timestamp),
+                    yStart: .value("Base", domain.lowerBound),
+                    yEnd: .value("Value", item.value)
+                )
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [metricColor.opacity(0.28), metricColor.opacity(0.02)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                LineMark(
+                    x: .value("Time", item.sample.timestamp),
+                    y: .value("Value", item.value)
+                )
+                .foregroundStyle(metricColor)
+                .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .interpolationMethod(.catmullRom)
+            }
+
+            if let sel = scrubbedSample, let val = metricValue(for: sel) {
+                RuleMark(x: .value("Selected", sel.timestamp))
+                    .foregroundStyle(Color.primary.opacity(0.45))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                PointMark(
+                    x: .value("Selected", sel.timestamp),
+                    y: .value("Value", val)
+                )
+                .foregroundStyle(metricColor)
+                .symbolSize(46)
+            }
+        }
+        .chartYScale(domain: domain)
+        .chartYAxis {
+            AxisMarks(position: .leading) { value in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
+                AxisValueLabel {
+                    if let v = value.as(Double.self) {
+                        Text(yAxisText(v))
+                            .font(.system(size: 8.5).monospacedDigit())
+                    }
+                }
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) {
+                if settings.historyRangeHours <= 24 {
+                    AxisValueLabel(format: .dateTime.hour().minute())
+                        .font(.system(size: 8.5).monospacedDigit())
+                } else {
+                    AxisValueLabel(format: .dateTime.weekday(.abbreviated).day())
+                        .font(.system(size: 8.5).monospacedDigit())
+                }
+            }
+        }
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                Rectangle()
+                    .fill(.clear)
+                    .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let loc):
+                            selectNearestSample(at: loc, proxy: proxy, geo: geo)
+                        case .ended:
+                            uiState.scrubbedSampleID = nil
+                        }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                selectNearestSample(at: value.location, proxy: proxy, geo: geo)
+                            }
+                            .onEnded { _ in
+                                uiState.scrubbedSampleID = nil
+                            }
+                    )
+            }
+        }
+    }
+
+    private func selectNearestSample(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy) {
+        guard let plotFrame = proxy.plotFrame else { return }
+        let xPos = location.x - geo[plotFrame].origin.x
+        guard xPos >= 0, xPos <= geo[plotFrame].width,
+              let targetDate: Date = proxy.value(atX: xPos) else {
+            return
+        }
+        if let nearest = samples.min(by: { abs($0.timestamp.timeIntervalSince(targetDate)) < abs($1.timestamp.timeIntervalSince(targetDate)) }) {
+            uiState.scrubbedSampleID = nearest.id
+        }
+    }
+
+    private func yAxisText(_ v: Double) -> String {
+        switch uiState.historyMetric {
+        case .charge: return "\(Int(v.rounded()))%"
+        case .power: return String(format: "%.0fW", v)
+        case .temp: return String(format: "%.0f%@", v, settings.tempUnit.title)
+        }
+    }
+
+    /// Displays ONLY timestamp + selected metric; holding ⌥ Option expands all metrics.
+    private func scrubCallout(_ s: HistorySample) -> some View {
+        let timeStr: String
+        if settings.historyRangeHours <= 24 {
+            timeStr = s.timestamp.formatted(.dateTime.hour().minute())
+        } else {
+            timeStr = s.timestamp.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+        }
+        let optionHeld = NSEvent.modifierFlags.contains(.option)
+
+        return HStack(spacing: 4) {
+            Text(timeStr)
+                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            if optionHeld {
+                let tempStr = s.temperatureC.map { " · \(settings.tempUnit.format($0, decimals: 1))" } ?? ""
+                Text(String(format: "· %d%% · %.1fW%@", s.percent, s.powerW, tempStr))
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+            } else {
+                switch uiState.historyMetric {
+                case .charge:
+                    HStack(spacing: 3) {
+                        Text("· \(s.percent)%")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                        if s.isCharging {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.green)
+                        }
+                    }
+                case .power:
+                    let sign = s.isCharging ? "+" : "−"
+                    Text(String(format: "· %@%.1fW", sign, s.powerW))
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(s.isCharging ? Color.green : Color.primary)
+                        .monospacedDigit()
+                case .temp:
+                    let txt = s.temperatureC.map { settings.tempUnit.format($0, decimals: 1) } ?? "—"
+                    Text("· \(txt)")
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder
+    private var summaryRow: some View {
+        switch uiState.historyMetric {
+        case .charge:
+            let minPct = samples.map(\.percent).min() ?? 0
+            let maxPct = samples.map(\.percent).max() ?? 0
+            let avgPower = samples.map(\.powerW).reduce(0, +) / Double(samples.count)
+            HStack(spacing: 8) {
+                summaryChip(label: "Min", value: "\(minPct)%")
+                summaryChip(label: "Max", value: "\(maxPct)%")
+                summaryChip(label: "Avg Power", value: String(format: "%.1fW", avgPower))
+            }
+        case .power:
+            let powers = samples.map(\.powerW)
+            let minW = powers.min() ?? 0
+            let maxW = powers.max() ?? 0
+            let avgW = powers.reduce(0, +) / Double(powers.count)
+            HStack(spacing: 8) {
+                summaryChip(label: "Min W", value: String(format: "%.1fW", minW))
+                summaryChip(label: "Max W", value: String(format: "%.1fW", maxW))
+                summaryChip(label: "Avg W", value: String(format: "%.1fW", avgW))
+            }
+        case .temp:
+            let temps = samples.compactMap(\.temperatureC)
+            let minT = temps.min()
+            let maxT = temps.max()
+            let avgT = temps.isEmpty ? nil : temps.reduce(0, +) / Double(temps.count)
+            HStack(spacing: 8) {
+                summaryChip(label: "Min Temp", value: minT.map { settings.tempUnit.format($0, decimals: 1) } ?? "—")
+                summaryChip(label: "Max Temp", value: maxT.map { settings.tempUnit.format($0, decimals: 1) } ?? "—")
+                summaryChip(label: "Avg Temp", value: avgT.map { settings.tempUnit.format($0, decimals: 1) } ?? "—")
+            }
+        }
+    }
+
+    private func sourceSplitBar(_ split: PowerSourceSplit) -> some View {
+        VoltCard(cornerRadius: 12, padding: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                GeometryReader { geo in
+                    HStack(spacing: 2) {
+                        if split.batterySeconds > 0 {
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(Color.orange.opacity(0.8))
+                                .frame(width: max(4, geo.size.width * split.batteryFraction))
+                        }
+                        if split.acSeconds > 0 {
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(Color.green.opacity(0.75))
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+                .frame(height: 6)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+
+                HStack {
+                    HStack(spacing: 4) {
+                        Circle().fill(Color.orange.opacity(0.85)).frame(width: 6, height: 6)
+                        Text("Battery \(PowerSourceSplit.format(split.batterySeconds))")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    HStack(spacing: 4) {
+                        Circle().fill(Color.green.opacity(0.8)).frame(width: 6, height: 6)
+                        Text("AC \(PowerSourceSplit.format(split.acSeconds))")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+    }
+
+    private func summaryChip(label: String, value: String) -> some View {
+        VoltCard(cornerRadius: 12, padding: 9) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+        }
+    }
+
+    private func pillSwitcher<T: Hashable>(items: [(T, String)], selected: T, idPrefix: String, onSelect: @escaping (T) -> Void) -> some View {
+        HStack(spacing: 2) {
+            ForEach(Array(items.enumerated()), id: \.offset) { idx, pair in
+                let isSel = pair.0 == selected
+                let key = "\(idPrefix).\(idx)"
+                let hovered = uiState.hoveredControl == key
+                Button {
+                    onSelect(pair.0)
+                } label: {
+                    Text(pair.1)
+                        .font(.system(size: 10.5, weight: isSel ? .semibold : .medium))
+                        .foregroundStyle(isSel ? Color.primary : Color.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background {
+                            if isSel {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white)
+                                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.08), radius: 2, y: 1)
+                            } else if hovered {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.primary.opacity(0.06))
+                            }
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { uiState.hoveredControl = $0 ? key : (uiState.hoveredControl == key ? nil : uiState.hoveredControl) }
+            }
+        }
+        .padding(2)
+        .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func exportCSV() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "VoltBar-History.csv"
+        panel.allowedContentTypes = [.commaSeparatedText]
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try history.exportCSV().write(to: url, atomically: true, encoding: .utf8)
+                settings.exportMessage = "Saved to \(url.lastPathComponent)"
+            } catch {
+                settings.exportMessage = "Export failed"
+            }
+        }
+    }
+}

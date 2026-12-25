@@ -1,0 +1,39 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Swift / Xcode / Build Outputs
+.build/
+.swiftpm/
+build/
+dist/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.app/
+*.dmg
+*.zip
+*.dSYM/
+*.dSYM.zip
+
+# Temporary / Logs
+*.log
+*.tmp
+*.bak
+*.swp
+*.orig
+
+# Reverse Engineering / Analysis Artifacts
+*.gpr
+*.rep/
+ghidra*
+.ghidra*
+decompiled*
+disasm*
+*.asm
+
+# Local runtime exports
+*.jsonl
+*.csv

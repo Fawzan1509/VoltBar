@@ -1,0 +1,397 @@
+import AppKit
+import Charts
+import SwiftUI
+
+struct PowerTab: View {
+    @EnvironmentObject private var monitor: BatteryMonitor
+    @EnvironmentObject private var healthLog: HealthLogStore
+    @EnvironmentObject private var processEnergy: ProcessEnergyMonitor
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var uiState: UIState
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var snap: BatterySnapshot { monitor.snapshot }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                SectionLabel(text: "Power Flow")
+                Spacer()
+                Button {
+                    copyBatteryReport()
+                } label: {
+                    let hovered = uiState.hoveredControl == "pwr.copy"
+                    HStack(spacing: 4) {
+                        Image(systemName: uiState.reportCopied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(uiState.reportCopied ? "Copied" : "Copy Report")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(uiState.reportCopied ? Color.green : (hovered ? Color.primary : Color.secondary))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        colorScheme == .dark ? Color.white.opacity(hovered ? 0.14 : 0.07) : Color.black.opacity(hovered ? 0.10 : 0.05),
+                        in: Capsule()
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .onHover { uiState.hoveredControl = $0 ? "pwr.copy" : (uiState.hoveredControl == "pwr.copy" ? nil : uiState.hoveredControl) }
+            }
+
+            powerFlowCard
+
+            if let chargeSession = monitor.lastChargeSession {
+                HStack(spacing: 6) {
+                    Image(systemName: "bolt.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.green)
+                    Text("Last charge: \(chargeSession.summaryText(tempUnit: settings.tempUnit))")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 4)
+            }
+
+            SectionLabel(text: "Top Energy Consumers")
+            topEnergyCard
+
+            SectionLabel(text: "Live Power & Thermals")
+            VoltCard(cornerRadius: 14, padding: 12) {
+                VStack(spacing: 8) {
+                    statRow("System Power", snap.smcSystemPowerW.map { String(format: "%.2f W", $0) } ?? "Unavailable (SMC)")
+                    Divider().opacity(0.4)
+                    statRow("Battery Power", String(format: "%+.2f W", snap.batteryPowerW))
+                    Divider().opacity(0.4)
+                    statRow("Voltage", String(format: "%.2f V", snap.effectiveVoltageV))
+                    Divider().opacity(0.4)
+                    statRow("Amperage", String(format: "%+.2f A", snap.effectiveAmperageA))
+                    Divider().opacity(0.4)
+                    statRow("Temperature", snap.effectiveTemperatureC.map { settings.tempUnit.format($0) } ?? "—")
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("Thermal State")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        let tColor = VoltPalette.thermalStateColor(snap.thermalState)
+                        Text(VoltPalette.thermalStateLabel(snap.thermalState))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(tColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .background(tColor.opacity(0.15), in: Capsule())
+                    }
+                    if !snap.fanRPMs.isEmpty {
+                        ForEach(Array(snap.fanRPMs.enumerated()), id: \.offset) { idx, rpm in
+                            Divider().opacity(0.4)
+                            statRow(snap.fanRPMs.count == 1 ? "Fan Speed" : "Fan \(idx + 1)", "\(rpm) RPM")
+                        }
+                    }
+                    Divider().opacity(0.4)
+                    statRow("SMC Telemetry", snap.smcAvailable ? "Active (read-only)" : "Fallback (IORegistry)")
+                }
+            }
+
+            SectionLabel(text: "Power Adapter")
+            VoltCard(cornerRadius: 14, padding: 12) {
+                if let adapter = snap.adapter, snap.isPluggedIn {
+                    VStack(alignment: .leading, spacing: 8) {
+                        statRow("Adapter", adapter.name.isEmpty ? "Connected" : adapter.name)
+                        Divider().opacity(0.4)
+                        statRow("Rated Power", adapter.watts > 0 ? "\(adapter.watts) W" : "—")
+                        if adapter.voltageV > 0 {
+                            Divider().opacity(0.4)
+                            statRow("Rail Voltage", String(format: "%.1f V", adapter.voltageV))
+                        }
+                        if snap.isPowerDeficit {
+                            Divider().opacity(0.4)
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.orange)
+                                Text("Charger cannot keep up with system load")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                } else {
+                    Text("No power adapter connected.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            SectionLabel(text: "Battery Wear")
+            VoltCard(cornerRadius: 14, padding: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    statRow("macOS Health", snap.appleHealthPercent.map { "\($0)%" } ?? "—")
+                    Divider().opacity(0.4)
+                    statRow("Raw Health", snap.rawHealthPercent.map { "\($0)%" } ?? "—")
+                    if let age = snap.batteryAgeText {
+                        Divider().opacity(0.4)
+                        statRow("Battery Age", age)
+                    }
+                    Divider().opacity(0.4)
+                    statRow("Design Capacity", snap.designCapacitymAh > 0 ? "\(snap.designCapacitymAh) mAh" : "—")
+                    Divider().opacity(0.4)
+                    statRow("Full Charge (raw)", snap.rawMaxCapacitymAh > 0 ? "\(snap.rawMaxCapacitymAh) mAh" : "—")
+                    Divider().opacity(0.4)
+                    statRow("Nominal Capacity", snap.nominalCapacitymAh > 0 ? "\(snap.nominalCapacitymAh) mAh" : "—")
+                    Divider().opacity(0.4)
+                    statRow("Cycle Count", "\(snap.cycleCount) / \(snap.designCycleCount)")
+
+                    if healthLog.entries.count >= 2 {
+                        Divider().opacity(0.4)
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text("Health Trend")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                if let wear = healthLog.projectedWearPer100Cycles {
+                                    Text(String(format: "~%.1f%% / 100 cycles", wear))
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(.tertiary)
+                                        .monospacedDigit()
+                                }
+                            }
+                            healthSparkline
+                                .frame(height: 44)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var topEnergyCard: some View {
+        VoltCard(cornerRadius: 14, padding: 12) {
+            if processEnergy.topConsumers.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "leaf.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.green)
+                    Text("System is idle")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                let maxCPU = max(10.0, processEnergy.topConsumers.first?.cpuPercent ?? 10.0)
+                VStack(spacing: 8) {
+                    ForEach(processEnergy.topConsumers) { app in
+                        HStack(spacing: 8) {
+                            if let icon = app.icon {
+                                Image(nsImage: icon)
+                                    .resizable()
+                                    .frame(width: 18, height: 18)
+                            } else {
+                                Image(systemName: "app.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 18, height: 18)
+                            }
+                            Text(app.name)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            GeometryReader { geo in
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .fill(Color.orange.opacity(0.75))
+                                    .frame(width: max(4, geo.size.width * CGFloat(min(1.0, app.cpuPercent / maxCPU))))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(width: 52, height: 6)
+                            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+
+                            Text(String(format: "%.0f%%", app.cpuPercent))
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .frame(width: 34, alignment: .trailing)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var healthSparkline: some View {
+        let plotted = healthLog.entries.compactMap { e -> (String, Int)? in
+            guard let h = e.displayHealth else { return nil }
+            return (e.date, h)
+        }
+        let lo = max(50, (plotted.map(\.1).min() ?? 80) - 3)
+        let hi = min(100, (plotted.map(\.1).max() ?? 100) + 1)
+
+        return Chart(plotted, id: \.0) { item in
+            LineMark(
+                x: .value("Date", item.0),
+                y: .value("Health", item.1)
+            )
+            .foregroundStyle(Color.green)
+            .lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+            .interpolationMethod(.catmullRom)
+            AreaMark(
+                x: .value("Date", item.0),
+                yStart: .value("Base", lo),
+                yEnd: .value("Health", item.1)
+            )
+            .foregroundStyle(
+                LinearGradient(
+                    colors: [Color.green.opacity(0.24), Color.green.opacity(0.02)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        }
+        .chartYScale(domain: lo...max(lo + 2, hi))
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+    }
+
+    private var powerFlowCard: some View {
+        let battW = snap.batteryPowerW
+        let chargeW = max(0.0, battW)
+        let dischargeW = max(0.0, -battW)
+        let sysW = max(0.0, snap.smcSystemPowerW ?? dischargeW)
+
+        return VoltCard(cornerRadius: 14, padding: 12) {
+            if snap.isPluggedIn {
+                let inputW = sysW + chargeW
+                let total = max(0.1, inputW)
+                let sysFrac = CGFloat(sysW / total)
+                let chgFrac = CGFloat(chargeW / total)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        flowNode(icon: "powerplug.fill", label: "Input", value: String(format: "%.1f W", inputW), color: .blue)
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                        flowNode(icon: "laptopcomputer", label: "System", value: String(format: "%.1f W", sysW), color: .primary)
+                        if chargeW >= 0.2 {
+                            Image(systemName: "plus")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.tertiary)
+                            flowNode(icon: "battery.100percent.bolt", label: "Charge", value: String(format: "+%.1f W", chargeW), color: .green)
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    GeometryReader { geo in
+                        HStack(spacing: 2) {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.blue.opacity(0.75))
+                                .frame(width: max(4, geo.size.width * sysFrac))
+                            if chargeW >= 0.2 {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Color.green.opacity(0.85))
+                                    .frame(width: max(4, geo.size.width * chgFrac))
+                            }
+                        }
+                    }
+                    .frame(height: 8)
+                    .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+            } else {
+                let loadW = max(dischargeW, sysW)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        flowNode(icon: "battery.75percent", label: "Battery", value: String(format: "−%.1f W", dischargeW), color: .orange)
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                        flowNode(icon: "laptopcomputer", label: "System", value: String(format: "%.1f W", loadW), color: .primary)
+                        Spacer(minLength: 0)
+                    }
+
+                    let scale = CGFloat(min(1.0, loadW / max(15.0, Double(snap.adapter?.watts ?? 60))))
+                    GeometryReader { geo in
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.orange.opacity(0.8))
+                            .frame(width: max(8, geo.size.width * scale))
+                    }
+                    .frame(height: 8)
+                    .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+            }
+        }
+    }
+
+    private func flowNode(icon: String, label: String, value: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(color)
+                Text(label)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            Text(value)
+                .font(.system(size: 12, weight: .bold, design: .rounded))
+                .monospacedDigit()
+        }
+    }
+
+    private func statRow(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+        }
+    }
+
+    private func copyBatteryReport() {
+        let model = Self.hardwareModel()
+        let osVer = ProcessInfo.processInfo.operatingSystemVersionString
+        let adapterText: String
+        if let a = snap.adapter, snap.isPluggedIn {
+            adapterText = "\(a.name.isEmpty ? "Connected" : a.name) (\(a.watts)W)"
+        } else {
+            adapterText = "Not connected"
+        }
+
+        let report = """
+        # VoltBar Battery Report
+        - **Generated:** \(Date().formatted(date: .abbreviated, time: .shortened))
+        - **Hardware:** `\(model)`
+        - **macOS:** \(osVer)
+        - **Charge:** \(snap.hasBattery ? "\(snap.percent)%" : "AC") (\(snap.statusLabel))
+        - **macOS Health:** \(snap.appleHealthPercent.map { "\($0)%" } ?? "—")
+        - **Raw Health:** \(snap.rawHealthPercent.map { "\($0)%" } ?? "—")
+        - **Cycles:** \(snap.cycleCount) / \(snap.designCycleCount)
+        - **Design Capacity:** \(snap.designCapacitymAh > 0 ? "\(snap.designCapacitymAh) mAh" : "—")
+        - **Full Charge (raw):** \(snap.rawMaxCapacitymAh > 0 ? "\(snap.rawMaxCapacitymAh) mAh" : "—")
+        - **Battery Age:** \(snap.batteryAgeText ?? "—")
+        - **Temperature:** \(snap.effectiveTemperatureC.map { settings.tempUnit.format($0) } ?? "—")
+        - **Thermal State:** \(VoltPalette.thermalStateLabel(snap.thermalState))
+        - **Adapter:** \(adapterText)
+        """
+
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report, forType: .string)
+        uiState.reportCopied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            uiState.reportCopied = false
+        }
+    }
+
+    private static func hardwareModel() -> String {
+        var size: Int = 0
+        sysctlbyname("hw.model", nil, &size, nil, 0)
+        guard size > 0 else { return "Mac" }
+        var buf = [CChar](repeating: 0, count: size)
+        sysctlbyname("hw.model", &buf, &size, nil, 0)
+        return String(cString: buf)
+    }
+}

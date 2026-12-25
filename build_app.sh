@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+APP_DIR="$ROOT/VoltBar.app"
+CONTENTS="$APP_DIR/Contents"
+
+echo "==> Building VoltBar (release)..."
+cd "$ROOT"
+swift build --disable-sandbox -c release
+
+BIN="$(swift build --disable-sandbox -c release --show-bin-path)/VoltBar"
+
+echo "==> Assembling VoltBar.app..."
+rm -rf "$APP_DIR"
+mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
+cp "$BIN" "$CONTENTS/MacOS/VoltBar"
+
+cat > "$CONTENTS/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>VoltBar</string>
+    <key>CFBundleExecutable</key>
+    <string>VoltBar</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>local.voltbar.app</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>VoltBar</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.2.0</string>
+    <key>CFBundleVersion</key>
+    <string>2</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>VoltBar passively listens for Bluetooth battery broadcasts from AirPods and accessories to display their levels in the Devices tab.</string>
+    <key>NSUserNotificationAlertStyle</key>
+    <string>banner</string>
+</dict>
+</plist>
+PLIST
+
+echo "==> Generating minimalist AppIcon.icns..."
+ICNS_OUT="$CONTENTS/Resources/AppIcon.icns"
+swift - "$ICNS_OUT" <<'SWIFT'
+import AppKit
+
+let outPath = CommandLine.arguments[1]
+let entries: [(String, CGFloat)] = [
+    ("icp4", 16),
+    ("icp5", 32),
+    ("icp6", 64),
+    ("ic07", 128),
+    ("ic08", 256),
+    ("ic09", 512),
+    ("ic10", 1024),
+    ("ic11", 32),
+    ("ic12", 64),
+    ("ic13", 256),
+    ("ic14", 512),
+]
+
+func renderPNG(size: CGFloat) -> Data {
+    let px = Int(size)
+    let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: px,
+        pixelsHigh: px,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    )!
+    rep.size = NSSize(width: size, height: size)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+
+    let rect = NSRect(x: size * 0.08, y: size * 0.08, width: size * 0.84, height: size * 0.84)
+    let path = NSBezierPath(roundedRect: rect, xRadius: size * 0.2, yRadius: size * 0.2)
+    let grad = NSGradient(colors: [
+        NSColor(calibratedRed: 0.11, green: 0.78, blue: 0.45, alpha: 1.0),
+        NSColor(calibratedRed: 0.04, green: 0.56, blue: 0.42, alpha: 1.0)
+    ])!
+    grad.draw(in: path, angle: -90)
+
+    NSColor.white.withAlphaComponent(0.28).setStroke()
+    path.lineWidth = max(1, size * 0.018)
+    path.stroke()
+
+    if let sym = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil) {
+        let cfg = NSImage.SymbolConfiguration(pointSize: size * 0.46, weight: .bold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
+        if let colored = sym.withSymbolConfiguration(cfg) {
+            let s = colored.size
+            let drawRect = NSRect(x: (size - s.width) / 2, y: (size - s.height) / 2, width: s.width, height: s.height)
+            colored.draw(in: drawRect)
+        }
+    }
+
+    NSGraphicsContext.restoreGraphicsState()
+    return rep.representation(using: .png, properties: [:])!
+}
+
+var body = Data()
+for (tag, size) in entries {
+    let png = renderPNG(size: size)
+    body.append(contentsOf: tag.utf8)
+    var chunkLen = UInt32(8 + png.count).bigEndian
+    withUnsafeBytes(of: &chunkLen) { body.append(contentsOf: $0) }
+    body.append(png)
+}
+
+var icns = Data("icns".utf8)
+var totalLen = UInt32(8 + body.count).bigEndian
+withUnsafeBytes(of: &totalLen) { icns.append(contentsOf: $0) }
+icns.append(body)
+try! icns.write(to: URL(fileURLWithPath: outPath))
+SWIFT
+
+echo "==> Ad-hoc code signing..."
+codesign --force --deep --sign - "$APP_DIR"
+
+echo "==> Done: $APP_DIR"
