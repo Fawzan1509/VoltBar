@@ -7,11 +7,26 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "VoltBar", targets: ["VoltBar"])
+        .library(name: "VoltBarCore", targets: ["VoltBarCore"]),
+        .executable(name: "VoltBar", targets: ["VoltBar"]),
+        .executable(name: "VoltBarCLI", targets: ["VoltBarCLI"]),
+        .executable(name: "VoltBarWidgets", targets: ["VoltBarWidgets"])
     ],
     targets: [
+        .target(
+            name: "VoltBarCore",
+            path: "Sources/VoltBarCore",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ],
+            linkerSettings: [
+                .linkedFramework("Foundation"),
+                .linkedFramework("IOKit")
+            ]
+        ),
         .executableTarget(
             name: "VoltBar",
+            dependencies: ["VoltBarCore"],
             path: "Sources/VoltBar",
             swiftSettings: [
                 .swiftLanguageMode(.v5)
@@ -25,6 +40,32 @@ let package = Package(
                 .linkedFramework("UserNotifications"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("Carbon"),
+                .linkedFramework("AppIntents"),
+                .linkedFramework("WidgetKit")
+            ]
+        ),
+        .executableTarget(
+            name: "VoltBarCLI",
+            dependencies: ["VoltBarCore"],
+            path: "Sources/VoltBarCLI",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ],
+            linkerSettings: [
+                .linkedFramework("Foundation"),
+                .linkedFramework("IOKit")
+            ]
+        ),
+        .executableTarget(
+            name: "VoltBarWidgets",
+            dependencies: ["VoltBarCore"],
+            path: "Sources/VoltBarWidgets",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ],
+            linkerSettings: [
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("WidgetKit"),
                 .linkedFramework("AppIntents")
             ]
         )

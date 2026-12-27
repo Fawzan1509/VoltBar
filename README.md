@@ -9,13 +9,30 @@ A lightweight, native macOS menu bar battery, power, and peripheral monitor buil
 
 ## Features
 
-- **Overview:** Circular charge gauge, live wattage, wall-clock projections (`Empty ~2:45 AM` / `Full ~11:20 PM`), EWMA smoothed time remaining, **Power Deficit** warning, collapsible **"Make It Last" Power Budget** advisor, **Last Sleep** drain card, **Unplug Reminder** target chips (`75–95%`), and timed **Keep Awake** (`Off` / `Mac` / `Display`, `30m` / `1h` / `2h` / `∞`, battery safety cutoff, collapsible **Active Sleep Blockers**).
-- **History:** Interactive Swift Charts (`1h` / `6h` / `24h` / `7d`) for `Charge %`, `Power (W)`, and `Temp`, plugged-in background shading, metric-isolated hover/drag scrubbing (`⌥ Option` expands all metrics), dynamic summary chips, AC vs. Battery split bar, and CSV export.
-- **Devices:** On-demand peripheral discovery (active only while tab is open) for AirPods Proximity Pairing BLE broadcasts, BLE GATT Battery Service (`180F`/`2A19`), and IOKit Bluetooth HID accessories, with right-click **Pin to Top** and **Hide Device**.
-- **Power:** Live **Power Flow** bar, **Top Energy Consumers** (popover-only Darwin `libproc`, zero root), **Last Charge** summary, **Thermal State** badge, conditional read-only fan RPM readout (`F0Ac`/`F1Ac`), **Battery Age**, append-only daily **Health Trend** sparkline, and **Copy Report** Markdown export.
-- **Shortcuts & Controls:** Native `AppIntents` (`GetBatteryStatusIntent`, `GetBatteryHealthIntent`, `SetKeepAwakeIntent`), right-click quick menu, optional floating Liquid Glass HUD alerts, `⌘1`–`⌘5` tab shortcuts, `⌘R` refresh, and optional global hotkey (`⌥⌘V`, no Accessibility permission required).
+- **Overview:** Circular charge gauge (`On Hold` amber accent), live wattage, wall-clock projections (`Empty ~2:45 AM` / `Full ~11:20 PM`), EWMA smoothed time remaining, **Power Deficit** warning, collapsible **"Make It Last" Power Budget** advisor, **Last Sleep** drain card with expandable dark-wake diagnostics, **Unplug Reminder** target chips (`75–95%`), and timed **Keep Awake** (`Off` / `Mac` / `Display`, `30m` / `1h` / `2h` / `∞`, battery safety cutoff, collapsible **Active Sleep Blockers**).
+- **History:** Interactive Swift Charts (`1h` / `6h` / `24h` / `7d`) for `Charge %`, `Power (W)`, and `Temp`, continuous plugged-in background shading, state-colored Power segments (**Charging** green, **On Hold** amber, **Battery** blue, **Deficit** red), metric-isolated hover/drag scrubbing (`⌥ Option` expands all metrics), dynamic summary chips, AC vs. Battery split bar, and CSV export.
+- **Devices:** On-demand peripheral discovery (active only while tab is open) for AirPods Proximity Pairing BLE broadcasts, BLE GATT Battery Service (`180F`/`2A19`), IOKit Bluetooth HID accessories, and optional USB iOS/iPadOS battery health via `libimobiledevice` (`ideviceinfo`), with right-click **Pin to Top** and **Hide Device**.
+- **Power:** Live **Power Flow** bar, **Top Energy Consumers** (popover-only Darwin `libproc`, zero root), **Last Charge** summary, **Thermal State** badge, conditional read-only fan RPM readout (`F0Ac`/`F1Ac`), negotiated USB-PD input + **cable bottleneck hint**, collapsible **Cell Voltages** (`Δ mV` balance badge) and **Battery Lifetime** stats, **Battery Age**, append-only daily **Health Trend** sparkline, and **Copy Report** Markdown export.
+- **Smart Alerts, CLI & Widgets:** Smart **Auto-Expand Menu Bar** mode, overheating culprit process detection in High Temp alerts, predictive low-time & passive HID peripheral alerts, bundled read-only **`voltbar` CLI**, native `AppIntents` (`GetBatteryStatusIntent`, `GetBatteryHealthIntent`, `SetKeepAwakeIntent`), `VoltBarWidgets` desktop widgets + macOS 26+ Control Center Keep Awake toggle, right-click quick menu, optional floating Liquid Glass HUD alerts, `⌘1`–`⌘5` tab shortcuts, `⌘R` refresh, and optional global hotkey (`⌥⌘V`, no Accessibility permission required).
 
-See [FEATURES_AND_SETTINGS.md](FEATURES_AND_SETTINGS.md) for the complete reference of every feature and `UserDefaults` key.
+See [FEATURES_AND_SETTINGS.md](FEATURES_AND_SETTINGS.md) for the complete reference of every feature, `UserDefaults` key, and optional integration note.
+
+## `voltbar` CLI
+
+VoltBar bundles a read-only CLI inside `VoltBar.app/Contents/MacOS/voltbar-cli` (named `voltbar-cli` to avoid colliding with `VoltBar` on case-insensitive APFS):
+
+```bash
+ln -sf "/Applications/VoltBar.app/Contents/MacOS/voltbar-cli" /usr/local/bin/voltbar
+voltbar status --json
+voltbar health --json
+voltbar power --json
+voltbar cells --json
+```
+
+## Optional Notes
+
+- **USB iOS/iPadOS Battery Health:** Install open-source `libimobiledevice` (`brew install libimobiledevice`). VoltBar uses public IOKit USB detection only and never links private frameworks.
+- **WidgetKit & Control Center Registration:** `build_app.sh` builds and embeds `VoltBarWidgets.appex` with ad-hoc signing; macOS requires a signed Development Team + App Group (`group.local.voltbar.app`) via Xcode to register desktop widgets and Control Center controls in the system gallery.
 
 ## Requirements
 
@@ -31,7 +48,7 @@ cd VoltBar
 open VoltBar.app
 ```
 
-`build_app.sh` compiles the release `arm64` binary with SwiftPM, generates the minimalist `AppIcon.icns`, writes `Info.plist`, and ad-hoc signs `VoltBar.app`.
+`build_app.sh` compiles `VoltBar`, `voltbar` CLI, and `VoltBarWidgets` in release mode with SwiftPM, generates the minimalist `AppIcon.icns`, writes `Info.plist`, and ad-hoc signs `VoltBar.app`.
 
 ## License
 

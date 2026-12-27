@@ -1,6 +1,7 @@
 import AppKit
 import Charts
 import SwiftUI
+import VoltBarCore
 
 struct PowerTab: View {
     @EnvironmentObject private var monitor: BatteryMonitor
@@ -107,6 +108,24 @@ struct PowerTab: View {
                             Divider().opacity(0.4)
                             statRow("Rail Voltage", String(format: "%.1f V", adapter.voltageV))
                         }
+                        if let pt = snap.powerTelemetry,
+                           let vIn = pt.systemVoltageInV,
+                           let aIn = pt.systemCurrentInA,
+                           let wIn = pt.negotiatedInputW {
+                            Divider().opacity(0.4)
+                            statRow("Input", String(format: "%.1fV × %.2fA (%.1fW)", vIn, aIn, wIn))
+                        }
+                        if snap.isCableBottlenecked {
+                            Divider().opacity(0.4)
+                            HStack(spacing: 6) {
+                                Image(systemName: "cable.connector")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(VoltPalette.onHoldAmber)
+                                Text("Input capped at 60W — check USB-C cable rating")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(VoltPalette.onHoldAmber)
+                            }
+                        }
                         if snap.isPowerDeficit {
                             Divider().opacity(0.4)
                             HStack(spacing: 6) {
@@ -164,7 +183,132 @@ struct PowerTab: View {
                                 .frame(height: 44)
                         }
                     }
+
+                    if let cells = snap.cellVoltages, !cells.millivolts.isEmpty {
+                        Divider().opacity(0.4)
+                        cellVoltagesSection(cells)
+                    }
+
+                    if let lifetime = snap.lifetimeStats, lifetime.hasAnyValue {
+                        Divider().opacity(0.4)
+                        lifetimeStatsSection(lifetime)
+                    }
                 }
+            }
+        }
+    }
+
+    private func cellVoltagesSection(_ cells: CellVoltageInfo) -> some View {
+        let badgeColor: Color = {
+            switch cells.status {
+            case .balanced: return .green
+            case .slightSpread: return VoltPalette.onHoldAmber
+            case .imbalanced: return .red
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    uiState.cellVoltagesExpanded.toggle()
+                }
+            } label: {
+                let hovered = uiState.hoveredControl == "pwr.cells"
+                HStack(spacing: 6) {
+                    Image(systemName: uiState.cellVoltagesExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Text("Cell Voltages")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text("Δ \(cells.deltaMV) mV · \(cells.status.rawValue)")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(badgeColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(badgeColor.opacity(0.14), in: Capsule())
+                }
+                .padding(.vertical, 3)
+                .padding(.horizontal, 2)
+                .background(hovered ? Color.primary.opacity(0.05) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .onHover { uiState.hoveredControl = $0 ? "pwr.cells" : (uiState.hoveredControl == "pwr.cells" ? nil : uiState.hoveredControl) }
+
+            if uiState.cellVoltagesExpanded {
+                LazyVGrid(columns: [
+                    GridItem(.flexible(), spacing: 6),
+                    GridItem(.flexible(), spacing: 6),
+                    GridItem(.flexible(), spacing: 6)
+                ], spacing: 6) {
+                    ForEach(Array(cells.millivolts.enumerated()), id: \.offset) { idx, mv in
+                        HStack(spacing: 3) {
+                            Text("C\(idx + 1):")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text(String(format: "%.3fV", Double(mv) / 1000.0))
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                }
+            }
+        }
+    }
+
+    private func lifetimeStatsSection(_ stats: LifetimeStats) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    uiState.lifetimeStatsExpanded.toggle()
+                }
+            } label: {
+                let hovered = uiState.hoveredControl == "pwr.lifetime"
+                HStack(spacing: 6) {
+                    Image(systemName: uiState.lifetimeStatsExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Text("Battery Lifetime")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                }
+                .padding(.vertical, 3)
+                .padding(.horizontal, 2)
+                .background(hovered ? Color.primary.opacity(0.05) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .onHover { uiState.hoveredControl = $0 ? "pwr.lifetime" : (uiState.hoveredControl == "pwr.lifetime" ? nil : uiState.hoveredControl) }
+
+            if uiState.lifetimeStatsExpanded {
+                VStack(spacing: 6) {
+                    if let hrs = stats.totalOperatingHours {
+                        let days = hrs / 24
+                        let label = days >= 1 ? "\(hrs.formatted()) hrs (\(days)d)" : "\(hrs.formatted()) hrs"
+                        statRow("Operating Time", label)
+                    }
+                    if let maxT = stats.maxTemperatureC {
+                        statRow("Peak Temperature", settings.tempUnit.format(maxT, decimals: 1))
+                    }
+                    if let minT = stats.minTemperatureC {
+                        statRow("Lowest Temperature", settings.tempUnit.format(minT, decimals: 1))
+                    }
+                    if let maxChg = stats.maxChargeCurrentA {
+                        statRow("Peak Charge Current", String(format: "%.1f A", maxChg))
+                    }
+                    if let maxDis = stats.maxDischargeCurrentA {
+                        statRow("Peak Discharge", String(format: "%.1f A", maxDis))
+                    }
+                }
+                .padding(.leading, 14)
             }
         }
     }

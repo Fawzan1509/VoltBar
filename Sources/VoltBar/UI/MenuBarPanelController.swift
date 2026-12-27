@@ -127,6 +127,30 @@ final class MenuBarPanelController: NSObject {
             }
             .store(in: &cancellables)
 
+        settings.$menuBarAutoExpand
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updateStatusItem(with: self.monitor.snapshot)
+            }
+            .store(in: &cancellables)
+
+        settings.$lowBatteryThreshold
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updateStatusItem(with: self.monitor.snapshot)
+            }
+            .store(in: &cancellables)
+
+        settings.$heatThresholdC
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updateStatusItem(with: self.monitor.snapshot)
+            }
+            .store(in: &cancellables)
+
         settings.$menuBarIconStyle
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -166,17 +190,25 @@ final class MenuBarPanelController: NSObject {
             .store(in: &cancellables)
     }
 
+    private func effectiveMenuBarMode(for snap: BatterySnapshot) -> MenuBarDisplayMode {
+        guard settings.menuBarAutoExpand else { return settings.menuBarMode }
+        let isCool = (snap.effectiveTemperatureC ?? 0) < (settings.heatThresholdC - 3.0)
+        let isCalm = snap.isPluggedIn && !snap.isPowerDeficit && isCool && (!snap.hasBattery || snap.percent > settings.lowBatteryThreshold)
+        return isCalm ? .icon : settings.menuBarMode
+    }
+
     private func updateStatusItem(with snap: BatterySnapshot) {
         guard let button = statusItem.button else { return }
+        let mode = effectiveMenuBarMode(for: snap)
         let icon = MenuBarIconRenderer.render(
             style: settings.menuBarIconStyle,
             snapshot: snap,
-            menuBarMode: settings.menuBarMode
+            menuBarMode: mode
         )
         let watts = snap.smcSystemPowerW ?? abs(snap.batteryPowerW)
         let gap = "\u{2009}" // subtle ~4 pt optical gap beside the 18 pt template icon
 
-        switch settings.menuBarMode {
+        switch mode {
         case .icon:
             button.image = icon
             button.imagePosition = .imageOnly

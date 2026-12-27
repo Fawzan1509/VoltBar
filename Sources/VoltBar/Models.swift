@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import VoltBarCore
 
 enum AppTab: String, CaseIterable, Identifiable {
     case overview
@@ -260,6 +261,8 @@ struct SleepSession: Codable, Identifiable, Equatable {
     var percentLost: Int
     var mAhLost: Int
     var durationSeconds: TimeInterval
+    var darkWakeCount: Int? = nil
+    var wakeReasons: [String]? = nil
 
     var drainRatePerHour: Double {
         let hours = durationSeconds / 3600.0
@@ -273,6 +276,15 @@ struct SleepSession: Codable, Identifiable, Equatable {
         let m = totalMins % 60
         if h > 0 { return "\(h)h \(m)m" }
         return "\(m)m"
+    }
+
+    var wakeSummaryText: String? {
+        guard let count = darkWakeCount, count > 0 else { return nil }
+        let label = count == 1 ? "1 dark wake" : "\(count) dark wakes"
+        if let reasons = wakeReasons, !reasons.isEmpty {
+            return "\(label) · \(reasons.prefix(2).joined(separator: ", "))"
+        }
+        return label
     }
 }
 
@@ -377,6 +389,9 @@ struct BatterySnapshot: Equatable {
     var fanRPMs: [Int] = []
 
     var adapter: PowerAdapterInfo?
+    var powerTelemetry: PowerTelemetryInfo?
+    var cellVoltages: CellVoltageInfo?
+    var lifetimeStats: LifetimeStats?
 
     var effectiveTemperatureC: Double? {
         smcTemperatureC ?? temperatureC
@@ -405,6 +420,20 @@ struct BatterySnapshot: Equatable {
         return abs(raw) < 0.15 ? 0.0 : raw
     }
 
+    var isOnHold: Bool {
+        isPluggedIn && !isCharging && batteryPowerW >= -0.15
+    }
+
+    var isCableBottlenecked: Bool {
+        guard isPluggedIn, let adapter = adapter, adapter.watts >= 90 else { return false }
+        let demanding = (isCharging && percent < 80) || ((powerTelemetry?.systemLoadW ?? smcSystemPowerW ?? 0) >= 45.0)
+        guard demanding else { return false }
+        if let vIn = powerTelemetry?.systemVoltageInV, let aIn = powerTelemetry?.systemCurrentInA {
+            return vIn >= 18.0 && vIn <= 22.0 && aIn > 0 && aIn <= 3.05 && (vIn * aIn) <= 62.0
+        }
+        return adapter.voltageV >= 18.0 && adapter.amperageA > 0 && adapter.amperageA <= 3.05
+    }
+
     var rawHealthPercent: Int? {
         guard designCapacitymAh > 0 else { return nil }
         let maxCap = rawMaxCapacitymAh > 0 ? rawMaxCapacitymAh : nominalCapacitymAh
@@ -431,7 +460,8 @@ struct BatterySnapshot: Equatable {
     var statusLabel: String {
         if !hasBattery { return "On AC Power" }
         if isFullyCharged && isPluggedIn { return "Fully Charged" }
-        if isCharging { return "Charging" }
+        if isCharging && batteryPowerW > 0.15 { return "Charging" }
+        if isOnHold { return "On Hold" }
         if isPluggedIn { return "Power Adapter" }
         return "On Battery"
     }
@@ -536,6 +566,10 @@ final class UIState: ObservableObject {
     @Published var reportCopied: Bool = false
     @Published var powerBudgetExpanded: Bool = false
     @Published var powerBudgetHours: Int = 4
+    @Published var cellVoltagesExpanded: Bool = false
+    @Published var lifetimeStatsExpanded: Bool = false
+    @Published var sleepReasonsExpanded: Bool = false
+    @Published var cliInstallCopied: Bool = false
 }
 
 final class AppSettings: ObservableObject {
@@ -610,6 +644,24 @@ final class AppSettings: ObservableObject {
     @Published var floatingHudAlertsEnabled: Bool {
         didSet { defaults.set(floatingHudAlertsEnabled, forKey: "vb.floatingHudAlertsEnabled") }
     }
+    @Published var menuBarAutoExpand: Bool {
+        didSet { defaults.set(menuBarAutoExpand, forKey: "vb.menuBarAutoExpand") }
+    }
+    @Published var lowTimeAlertEnabled: Bool {
+        didSet { defaults.set(lowTimeAlertEnabled, forKey: "vb.lowTimeAlertEnabled") }
+    }
+    @Published var lowTimeThresholdMinutes: Int {
+        didSet { defaults.set(lowTimeThresholdMinutes, forKey: "vb.lowTimeThresholdMinutes") }
+    }
+    @Published var peripheralLowBatteryAlertEnabled: Bool {
+        didSet { defaults.set(peripheralLowBatteryAlertEnabled, forKey: "vb.peripheralLowBatteryAlertEnabled") }
+    }
+    @Published var peripheralLowBatteryThreshold: Int {
+        didSet { defaults.set(peripheralLowBatteryThreshold, forKey: "vb.peripheralLowBatteryThreshold") }
+    }
+    @Published var usbIosDeviceCheckEnabled: Bool {
+        didSet { defaults.set(usbIosDeviceCheckEnabled, forKey: "vb.usbIosDeviceCheckEnabled") }
+    }
 
     @Published var selectedTab: AppTab = .overview
     @Published var historyRangeHours: Int = 24
@@ -641,7 +693,13 @@ final class AppSettings: ObservableObject {
             "vb.hiddenDeviceIDs": [String](),
             "vb.globalShortcutEnabled": false,
             "vb.showClockTimeEstimate": true,
-            "vb.floatingHudAlertsEnabled": false
+            "vb.floatingHudAlertsEnabled": false,
+            "vb.menuBarAutoExpand": false,
+            "vb.lowTimeAlertEnabled": false,
+            "vb.lowTimeThresholdMinutes": 15,
+            "vb.peripheralLowBatteryAlertEnabled": false,
+            "vb.peripheralLowBatteryThreshold": 20,
+            "vb.usbIosDeviceCheckEnabled": true
         ])
 
         self.liquidGlassEnabled = defaults.bool(forKey: "vb.liquidGlassEnabled")
@@ -667,5 +725,11 @@ final class AppSettings: ObservableObject {
         self.globalShortcutEnabled = defaults.bool(forKey: "vb.globalShortcutEnabled")
         self.showClockTimeEstimate = defaults.bool(forKey: "vb.showClockTimeEstimate")
         self.floatingHudAlertsEnabled = defaults.bool(forKey: "vb.floatingHudAlertsEnabled")
+        self.menuBarAutoExpand = defaults.bool(forKey: "vb.menuBarAutoExpand")
+        self.lowTimeThresholdMinutes = defaults.integer(forKey: "vb.lowTimeThresholdMinutes")
+        self.lowTimeAlertEnabled = defaults.bool(forKey: "vb.lowTimeAlertEnabled")
+        self.peripheralLowBatteryThreshold = defaults.integer(forKey: "vb.peripheralLowBatteryThreshold")
+        self.peripheralLowBatteryAlertEnabled = defaults.bool(forKey: "vb.peripheralLowBatteryAlertEnabled")
+        self.usbIosDeviceCheckEnabled = defaults.bool(forKey: "vb.usbIosDeviceCheckEnabled")
     }
 }

@@ -45,9 +45,13 @@ struct OverviewTab: View {
                         .animation(.easeOut(duration: 0.45), value: snap.percent)
 
                     VStack(spacing: 1) {
-                        if snap.isCharging {
+                        if snap.isCharging && snap.batteryPowerW > 0.15 {
                             Image(systemName: "bolt.fill")
                                 .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(accent)
+                        } else if snap.isOnHold {
+                            Image(systemName: "pause.fill")
+                                .font(.system(size: 9.5, weight: .bold))
                                 .foregroundStyle(accent)
                         }
                         Text(snap.hasBattery ? "\(snap.percent)" : "AC")
@@ -249,26 +253,75 @@ struct OverviewTab: View {
 
     private func lastSleepCard(_ session: SleepSession) -> some View {
         let isHigh = session.percentLost >= settings.sleepDrainThreshold
+        let hasReasons = (session.wakeReasons?.isEmpty == false)
         return VoltCard(cornerRadius: 13, padding: 11) {
-            HStack(spacing: 10) {
-                Image(systemName: "bed.double.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(isHigh ? .orange : .indigo)
-                    .frame(width: 22)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Image(systemName: "bed.double.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(isHigh ? .orange : .indigo)
+                        .frame(width: 22)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Last Sleep · \(session.formattedDuration)")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text(String(format: "−%d mAh · %.1f%%/hr", session.mAhLost, session.drainRatePerHour))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Last Sleep · \(session.formattedDuration)")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(String(format: "−%d mAh · %.1f%%/hr", session.mAhLost, session.drainRatePerHour))
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    Text("−\(session.percentLost)%")
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .foregroundStyle(isHigh ? .orange : .primary)
                 }
-                Spacer()
-                Text("−\(session.percentLost)%")
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(isHigh ? .orange : .primary)
+
+                if let summary = session.wakeSummaryText {
+                    Button {
+                        guard hasReasons else { return }
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            uiState.sleepReasonsExpanded.toggle()
+                        }
+                    } label: {
+                        let hovered = uiState.hoveredControl == "sleep.reasons"
+                        HStack(spacing: 5) {
+                            if hasReasons {
+                                Image(systemName: uiState.sleepReasonsExpanded ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 10)
+                            }
+                            Text(summary)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 2)
+                        .padding(.horizontal, 4)
+                        .background(hovered && hasReasons ? Color.primary.opacity(0.05) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { uiState.hoveredControl = $0 ? "sleep.reasons" : (uiState.hoveredControl == "sleep.reasons" ? nil : uiState.hoveredControl) }
+
+                    if uiState.sleepReasonsExpanded, let reasons = session.wakeReasons {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(reasons, id: \.self) { r in
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(Color.indigo.opacity(0.7))
+                                        .frame(width: 4, height: 4)
+                                    Text(r)
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.leading, 18)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

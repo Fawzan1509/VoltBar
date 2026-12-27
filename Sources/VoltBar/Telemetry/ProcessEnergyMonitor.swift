@@ -61,6 +61,20 @@ final class ProcessEnergyMonitor: ObservableObject {
         }
     }
 
+    /// One-shot ~1s two-tick background CPU delta used by High-Temp alert to identify the top culprit process.
+    static func captureOneShotCulprit(minCPU: Double = 15.0, completion: @escaping ((name: String, cpuPercent: Double)?) -> Void) {
+        let helper = ProcessEnergyMonitor()
+        helper.queue.async {
+            _ = helper.captureTick(publish: false)
+            Thread.sleep(forTimeInterval: 1.0)
+            let consumers = helper.captureTick(publish: true)
+            let top = consumers.first.flatMap { $0.cpuPercent > minCPU ? ($0.name, $0.cpuPercent) : nil }
+            DispatchQueue.main.async {
+                completion(top)
+            }
+        }
+    }
+
     private func machToNs(_ ticks: UInt64) -> UInt64 {
         let denom = UInt64(max(1, timebase.denom))
         return (ticks / denom) * UInt64(timebase.numer) + ((ticks % denom) * UInt64(timebase.numer)) / denom

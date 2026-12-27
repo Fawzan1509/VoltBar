@@ -1,3 +1,4 @@
+import AppKit
 import ServiceManagement
 import SwiftUI
 
@@ -154,6 +155,21 @@ struct SettingsTab: View {
                     }
                     Divider().opacity(0.4)
                     HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Auto-Expand Menu Bar")
+                                .font(.system(size: 11.5))
+                            Text("Icon only when calm on AC; expands on alert or battery")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.menuBarAutoExpand)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    Divider().opacity(0.4)
+                    HStack {
                         Text("Temperature Unit")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
@@ -238,6 +254,40 @@ struct SettingsTab: View {
                     }
                     Divider().opacity(0.4)
                     HStack {
+                        Text("Low Time Alert (\(settings.lowTimeThresholdMinutes) min)")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.lowTimeAlertEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    if settings.lowTimeAlertEnabled {
+                        Slider(value: Binding(
+                            get: { Double(settings.lowTimeThresholdMinutes) },
+                            set: { settings.lowTimeThresholdMinutes = Int($0.rounded()) }
+                        ), in: 10...45, step: 5)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("Peripheral Low Battery (\(settings.peripheralLowBatteryThreshold)%)")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.peripheralLowBatteryAlertEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    if settings.peripheralLowBatteryAlertEnabled {
+                        Slider(value: Binding(
+                            get: { Double(settings.peripheralLowBatteryThreshold) },
+                            set: { settings.peripheralLowBatteryThreshold = Int($0.rounded()) }
+                        ), in: 10...30, step: 5)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Floating HUD Alerts")
                                 .font(.system(size: 11.5))
@@ -306,6 +356,25 @@ struct SettingsTab: View {
 
                     Divider().opacity(0.4)
                     HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("USB iOS Battery Check")
+                                .font(.system(size: 11.5))
+                            Text("Uses optional libimobiledevice when Devices tab is open")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.usbIosDeviceCheckEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+
+                    Divider().opacity(0.4)
+                    cliInstallRow
+
+                    Divider().opacity(0.4)
+                    HStack {
                         Text("Launch at Login")
                             .font(.system(size: 11.5))
                         Spacer()
@@ -341,6 +410,43 @@ struct SettingsTab: View {
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
                 .padding(.horizontal, 4)
+        }
+    }
+
+    private var cliInstallRow: some View {
+        let linked = FileManager.default.fileExists(atPath: "/usr/local/bin/voltbar")
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Command-Line Tool (voltbar)")
+                    .font(.system(size: 11.5))
+                Text(linked ? "Linked at /usr/local/bin/voltbar" : "Not linked in /usr/local/bin")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(linked ? AnyShapeStyle(Color.green) : AnyShapeStyle(.tertiary))
+            }
+            Spacer()
+            Button {
+                let cmd = "ln -sf \"/Applications/VoltBar.app/Contents/MacOS/voltbar-cli\" /usr/local/bin/voltbar"
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(cmd, forType: .string)
+                uiState.cliInstallCopied = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                    uiState.cliInstallCopied = false
+                }
+            } label: {
+                let hovered = uiState.hoveredControl == "set.cli"
+                Text(uiState.cliInstallCopied ? "Copied" : "Copy Install Command")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(uiState.cliInstallCopied ? Color.green : Color.primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        Color.primary.opacity(hovered ? 0.14 : 0.08),
+                        in: Capsule()
+                    )
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .onHover { uiState.hoveredControl = $0 ? "set.cli" : (uiState.hoveredControl == "set.cli" ? nil : uiState.hoveredControl) }
         }
     }
 

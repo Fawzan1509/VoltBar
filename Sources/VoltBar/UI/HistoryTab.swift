@@ -2,11 +2,27 @@ import AppKit
 import Charts
 import SwiftUI
 import UniformTypeIdentifiers
+import VoltBarCore
 
 private struct PluggedSpan: Identifiable {
     var id: Date { start }
     var start: Date
     var end: Date
+}
+
+private struct PowerSegment: Identifiable {
+    var id: Int
+    var state: BatterySampleState
+    var points: [PowerSegmentPoint]
+}
+
+private struct PowerSegmentPoint: Identifiable {
+    var id: String { "\(segmentID)-\(sampleID.uuidString)" }
+    var sampleID: UUID
+    var segmentID: Int
+    var timestamp: Date
+    var value: Double
+    var state: BatterySampleState
 }
 
 private struct PowerSourceSplit {
@@ -156,6 +172,10 @@ struct HistoryTab: View {
                         chartView
                             .frame(height: 146)
                             .padding(.trailing, 8)
+
+                        if uiState.historyMetric == .power {
+                            powerLegendRow
+                        }
                     }
                 }
             }
@@ -251,34 +271,97 @@ struct HistoryTab: View {
         }
     }
 
-    private func powerLineGradient(for domain: ClosedRange<Double>) -> LinearGradient {
-        let span = max(0.001, domain.upperBound - domain.lowerBound)
-        let zeroStop = max(0.0, min(1.0, (domain.upperBound - 0.0) / span))
-        return LinearGradient(
-            stops: [
-                .init(color: .green, location: 0.0),
-                .init(color: .green, location: zeroStop),
-                .init(color: .blue, location: zeroStop),
-                .init(color: .blue, location: 1.0)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
+    private var powerLegendRow: some View {
+        HStack(spacing: 10) {
+            legendDot(color: .green, label: "Charging")
+            legendDot(color: VoltPalette.onHoldAmber, label: "On Hold")
+            legendDot(color: .blue, label: "Battery")
+            if samples.contains(where: { sampleState(for: $0) == .deficit }) {
+                legendDot(color: .red, label: "Deficit")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 1)
+    }
+
+    private func legendDot(color: Color, label: String) -> some View {
+        HStack(spacing: 3.5) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+            Text(label)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func sampleState(for sample: HistorySample) -> BatterySampleState {
+        BatterySampleState.classify(
+            pluggedIn: sample.isPluggedIn,
+            charging: sample.isCharging,
+            powerW: signedPowerW(for: sample)
         )
     }
 
-    private func powerAreaGradient(for domain: ClosedRange<Double>) -> LinearGradient {
-        let span = max(0.001, domain.upperBound - domain.lowerBound)
-        let zeroStop = max(0.0, min(1.0, (domain.upperBound - 0.0) / span))
-        return LinearGradient(
-            stops: [
-                .init(color: Color.green.opacity(0.28), location: 0.0),
-                .init(color: Color.green.opacity(0.04), location: zeroStop),
-                .init(color: Color.blue.opacity(0.04), location: zeroStop),
-                .init(color: Color.blue.opacity(0.28), location: 1.0)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
+    private func color(for state: BatterySampleState) -> Color {
+        switch state {
+        case .charging: return .green
+        case .onHold: return VoltPalette.onHoldAmber
+        case .discharging: return .blue
+        case .deficit: return .red
+        }
+    }
+
+    /// Splits consecutive samples into contiguous state segments sharing each transition boundary point
+    /// so Swift Charts changes line color seamlessly at state transitions without gaps.
+    private var powerSegments: [PowerSegment] {
+        guard !samples.isEmpty else { return [] }
+        var result: [PowerSegment] = []
+        var segID = 0
+        var prevState = sampleState(for: samples[0])
+        var prevSample = samples[0]
+        var prevValue = signedPowerW(for: prevSample)
+        var currentPoints: [PowerSegmentPoint] = [
+            PowerSegmentPoint(
+                sampleID: prevSample.id,
+                segmentID: segID,
+                timestamp: prevSample.timestamp,
+                value: prevValue,
+                state: prevState
+            )
+        ]
+
+        for i in 1..<samples.count {
+            let s = samples[i]
+            let st = sampleState(for: s)
+            let v = signedPowerW(for: s)
+            if st != prevState {
+                result.append(PowerSegment(id: segID, state: prevState, points: currentPoints))
+                segID += 1
+                // Share the transition boundary sample so adjacent segments meet cleanly with no gap.
+                currentPoints = [
+                    PowerSegmentPoint(
+                        sampleID: prevSample.id,
+                        segmentID: segID,
+                        timestamp: prevSample.timestamp,
+                        value: prevValue,
+                        state: st
+                    )
+                ]
+            }
+            currentPoints.append(PowerSegmentPoint(
+                sampleID: s.id,
+                segmentID: segID,
+                timestamp: s.timestamp,
+                value: v,
+                state: st
+            ))
+            prevState = st
+            prevSample = s
+            prevValue = v
+        }
+        result.append(PowerSegment(id: segID, state: prevState, points: currentPoints))
+        return result
     }
 
     private var chartView: some View {
@@ -287,10 +370,11 @@ struct HistoryTab: View {
             guard let v = metricValue(for: s) else { return nil }
             return (s, v)
         }
-        let baseline: Double = uiState.historyMetric == .power ? 0.0 : domain.lowerBound
+        let segments = uiState.historyMetric == .power ? powerSegments : []
 
         return Chart {
-            // Subtle background shading for plugged-in intervals
+            // Green background shading is driven strictly by sample.isPluggedIn == true
+            // so it stays continuous across active charging and On Hold periods.
             ForEach(pluggedSpans) { span in
                 RectangleMark(
                     xStart: .value("Start", span.start),
@@ -305,44 +389,61 @@ struct HistoryTab: View {
                 RuleMark(y: .value("Zero", 0.0))
                     .foregroundStyle(Color.primary.opacity(0.35))
                     .lineStyle(StrokeStyle(lineWidth: 0.9, dash: [3, 3]))
-            }
 
-            ForEach(plotted, id: \.sample.id) { item in
-                AreaMark(
-                    x: .value("Time", item.sample.timestamp),
-                    yStart: .value("Base", baseline),
-                    yEnd: .value("Value", item.value)
-                )
-                .foregroundStyle(
-                    uiState.historyMetric == .power
-                        ? powerAreaGradient(for: domain)
-                        : LinearGradient(
+                ForEach(segments) { seg in
+                    let segColor = color(for: seg.state)
+                    let isPositive = seg.state == .charging || seg.state == .onHold
+                    ForEach(seg.points) { pt in
+                        AreaMark(
+                            x: .value("Time", pt.timestamp),
+                            yStart: .value("Base", 0.0),
+                            yEnd: .value("Value", pt.value),
+                            series: .value("Segment", seg.id)
+                        )
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [segColor.opacity(0.24), segColor.opacity(0.03)],
+                                startPoint: isPositive ? .top : .bottom,
+                                endPoint: isPositive ? .bottom : .top
+                            )
+                        )
+                        LineMark(
+                            x: .value("Time", pt.timestamp),
+                            y: .value("Value", pt.value),
+                            series: .value("Segment", seg.id)
+                        )
+                        .foregroundStyle(segColor)
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                    }
+                }
+            } else {
+                ForEach(plotted, id: \.sample.id) { item in
+                    AreaMark(
+                        x: .value("Time", item.sample.timestamp),
+                        yStart: .value("Base", domain.lowerBound),
+                        yEnd: .value("Value", item.value)
+                    )
+                    .foregroundStyle(
+                        LinearGradient(
                             colors: [metricColor.opacity(0.28), metricColor.opacity(0.02)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                )
-                LineMark(
-                    x: .value("Time", item.sample.timestamp),
-                    y: .value("Value", item.value)
-                )
-                .foregroundStyle(
-                    uiState.historyMetric == .power
-                        ? powerLineGradient(for: domain)
-                        : LinearGradient(colors: [metricColor, metricColor], startPoint: .top, endPoint: .bottom)
-                )
-                .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                .interpolationMethod(.catmullRom)
+                    )
+                    LineMark(
+                        x: .value("Time", item.sample.timestamp),
+                        y: .value("Value", item.value)
+                    )
+                    .foregroundStyle(metricColor)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                    .interpolationMethod(.catmullRom)
+                }
             }
 
             if let sel = scrubbedSample, let val = metricValue(for: sel) {
-                let pointColor: Color = {
-                    guard uiState.historyMetric == .power else { return metricColor }
-                    let w = signedPowerW(for: sel)
-                    if w > 0.15 { return .green }
-                    if w < -0.15 { return sel.isPluggedIn ? .orange : .blue }
-                    return .secondary
-                }()
+                let pointColor: Color = uiState.historyMetric == .power
+                    ? color(for: sampleState(for: sel))
+                    : metricColor
                 RuleMark(x: .value("Selected", sel.timestamp))
                     .foregroundStyle(Color.primary.opacity(0.45))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -461,28 +562,29 @@ struct HistoryTab: View {
                         }
                     }
                 case .power:
-                    if w > 0.15 {
+                    switch sampleState(for: s) {
+                    case .charging:
                         Text("· \(wFormatted) (Charging)")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
                             .foregroundStyle(.green)
                             .monospacedDigit()
                             .lineLimit(1)
-                    } else if w < -0.15 && s.isPluggedIn {
+                    case .deficit:
                         Text("· \(wFormatted) (Deficit)")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.red)
                             .monospacedDigit()
                             .lineLimit(1)
-                    } else if w < -0.15 {
+                    case .discharging:
                         Text("· \(wFormatted)")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
                             .foregroundStyle(.blue)
                             .monospacedDigit()
                             .lineLimit(1)
-                    } else {
-                        Text(s.isPluggedIn ? "· 0.0W (AC)" : "· 0.0W")
+                    case .onHold:
+                        Text("· \(wFormatted)")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(VoltPalette.onHoldAmber)
                             .monospacedDigit()
                             .lineLimit(1)
                     }

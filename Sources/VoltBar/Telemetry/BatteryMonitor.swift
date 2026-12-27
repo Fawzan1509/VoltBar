@@ -2,12 +2,13 @@ import Combine
 import Foundation
 import IOKit
 import IOKit.ps
+import VoltBarCore
 
 final class BatteryMonitor: ObservableObject {
     @Published private(set) var snapshot = BatterySnapshot()
     @Published private(set) var lastChargeSession: ChargeSession?
 
-    private let smc = SMCReader()
+    private let hardware = HardwareTelemetryReader()
     private var timer: Timer?
     private var currentInterval: TimeInterval = 0
     private var popoverOpen: Bool = false
@@ -79,29 +80,18 @@ final class BatteryMonitor: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: desired, repeats: true) { [weak self] _ in
             self?.refresh()
         }
-        // Coalesce wakeups with 15-20% leeway
+        // Coalesce wakeups with 20% leeway
         timer?.tolerance = max(0.5, desired * 0.2)
     }
 
     func refresh() {
-        var next = readBatterySnapshot()
-        next.timestamp = Date()
-        next.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
-        next.thermalState = ProcessInfo.processInfo.thermalState
-
-        let smcData = smc.read()
-        next.smcAvailable = smcData.available
-        next.smcVoltageV = smcData.batteryVoltageV
-        next.smcAmperageA = smcData.batteryCurrentA
-        next.smcSystemPowerW = smcData.systemPowerW
-        next.smcTemperatureC = smcData.batteryTempC
-        next.fanRPMs = smcData.fanRPMs
+        let reading = hardware.read()
+        var next = Self.map(reading)
 
         updateEWMA(for: &next)
         updatePowerDeficit(for: &next)
         updateChargeSession(for: next)
 
-        // Respect Low Power Mode interval adjustments cleanly
         if currentInterval > 0 && !(popoverOpen || fastPollingForMenuBar) {
             updatePollingSchedule()
         }
@@ -115,6 +105,42 @@ final class BatteryMonitor: ObservableObject {
                 self.onUpdateCallback(next)
             }
         }
+    }
+
+    private static func map(_ r: CoreBatteryReading) -> BatterySnapshot {
+        var s = BatterySnapshot()
+        s.timestamp = r.timestamp
+        s.hasBattery = r.hasBattery
+        s.percent = r.percent
+        s.isCharging = r.isCharging
+        s.isPluggedIn = r.isPluggedIn
+        s.isFullyCharged = r.isFullyCharged
+        s.isLowPowerMode = r.isLowPowerMode
+        s.thermalState = r.thermalState
+        s.timeToEmptyMinutes = r.timeToEmptyMinutes
+        s.timeToFullMinutes = r.timeToFullMinutes
+        s.manufactureDate = r.manufactureDate
+        s.designCapacitymAh = r.designCapacitymAh
+        s.currentChargemAh = r.currentChargemAh
+        s.nominalCapacitymAh = r.nominalCapacitymAh
+        s.rawMaxCapacitymAh = r.rawMaxCapacitymAh
+        s.appleHealthPercent = r.appleHealthPercent
+        s.cycleCount = r.cycleCount
+        s.designCycleCount = r.designCycleCount
+        s.voltageV = r.voltageV
+        s.amperageA = r.amperageA
+        s.temperatureC = r.temperatureC
+        s.smcAvailable = r.smcAvailable
+        s.smcVoltageV = r.smcVoltageV
+        s.smcAmperageA = r.smcAmperageA
+        s.smcSystemPowerW = r.smcSystemPowerW
+        s.smcTemperatureC = r.smcTemperatureC
+        s.fanRPMs = r.fanRPMs
+        s.adapter = r.adapter.map { PowerAdapterInfo(watts: $0.watts, name: $0.name, voltageV: $0.voltageV, amperageA: $0.amperageA) }
+        s.powerTelemetry = r.powerTelemetry
+        s.cellVoltages = r.cellVoltages
+        s.lifetimeStats = r.lifetimeStats
+        return s
     }
 
     private func updateEWMA(for snap: inout BatterySnapshot) {
@@ -217,152 +243,5 @@ final class BatteryMonitor: ObservableObject {
             psRunLoopSource = src
             CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
         }
-    }
-
-    private func readBatterySnapshot() -> BatterySnapshot {
-        var snap = BatterySnapshot()
-
-        // 1. Read IOPowerSources (headline percentage, AC/charging state, time estimates)
-        if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-           let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef],
-           !list.isEmpty {
-            var foundBattery = false
-            for ps in list {
-                guard let desc = IOPSGetPowerSourceDescription(info, ps)?.takeUnretainedValue() as? [String: Any] else { continue }
-                let type = desc[kIOPSTypeKey] as? String ?? ""
-                if type != kIOPSInternalBatteryType { continue }
-                foundBattery = true
-                if let cur = desc[kIOPSCurrentCapacityKey] as? Int,
-                   let max = desc[kIOPSMaxCapacityKey] as? Int, max > 0 {
-                    snap.percent = Int((Double(cur) / Double(max) * 100.0).rounded())
-                }
-                snap.isCharging = (desc[kIOPSIsChargingKey] as? Bool) ?? false
-                snap.isPluggedIn = (desc[kIOPSPowerSourceStateKey] as? String) == kIOPSACPowerValue
-                snap.isFullyCharged = (desc[kIOPSIsChargedKey] as? Bool) ?? false
-
-                if let tte = desc[kIOPSTimeToEmptyKey] as? Int, tte > 0 {
-                    snap.timeToEmptyMinutes = tte
-                }
-                if let ttf = desc[kIOPSTimeToFullChargeKey] as? Int, ttf > 0 {
-                    snap.timeToFullMinutes = ttf
-                }
-                break
-            }
-            snap.hasBattery = foundBattery
-        } else {
-            snap.hasBattery = false
-            snap.isPluggedIn = true
-        }
-
-        // 2. Read IORegistry AppleSmartBattery (supports classic + macOS 27 BatteryData sub-dict)
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
-        if service != 0 {
-            defer { IOObjectRelease(service) }
-            var propsRef: Unmanaged<CFMutableDictionary>?
-            if IORegistryEntryCreateCFProperties(service, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
-               let dict = propsRef?.takeRetainedValue() as? [String: Any] {
-                let bData = dict["BatteryData"] as? [String: Any]
-
-                func intVal(_ key: String, fallbackSubKey: String? = nil) -> Int? {
-                    if let n = dict[key] as? NSNumber { return n.intValue }
-                    if let sub = fallbackSubKey ?? Optional(key), let n = bData?[sub] as? NSNumber { return n.intValue }
-                    return nil
-                }
-
-                snap.hasBattery = true
-                snap.designCapacitymAh = intVal("DesignCapacity") ?? 0
-                snap.nominalCapacitymAh = intVal("NominalChargeCapacity") ?? 0
-
-                if let rawMax = intVal("AppleRawMaxCapacity") {
-                    snap.rawMaxCapacitymAh = rawMax
-                } else if let full = bData?["FullChargeCapacity"] as? NSNumber {
-                    snap.rawMaxCapacitymAh = full.intValue
-                } else if let maxCap = dict["MaxCapacity"] as? NSNumber, maxCap.intValue > 100 {
-                    snap.rawMaxCapacitymAh = maxCap.intValue
-                } else {
-                    snap.rawMaxCapacitymAh = snap.nominalCapacitymAh
-                }
-
-                snap.currentChargemAh = intVal("AppleRawCurrentCapacity", fallbackSubKey: "RemainingCapacity")
-                    ?? intVal("CurrentCapacity")
-                    ?? 0
-
-                if let health = bData?["MaximumCapacityPercent"] as? NSNumber {
-                    snap.appleHealthPercent = health.intValue
-                } else if let health = dict["BatteryHealthMaximumCapacityPercent"] as? NSNumber {
-                    snap.appleHealthPercent = health.intValue
-                }
-
-                snap.cycleCount = intVal("CycleCount") ?? 0
-                snap.designCycleCount = intVal("DesignCycleCount9C") ?? 1000
-
-                if let mfgRaw = dict["ManufactureDate"] ?? bData?["ManufactureDate"] {
-                    snap.manufactureDate = Self.decodeManufactureDate(mfgRaw)
-                }
-
-                if let v = dict["Voltage"] as? NSNumber {
-                    snap.voltageV = v.doubleValue / 1000.0
-                }
-                if let a = dict["Amperage"] as? NSNumber {
-                    snap.amperageA = Double(a.int64Value) / 1000.0
-                }
-                if let temp = dict["Temperature"] as? NSNumber {
-                    let c = temp.doubleValue > 1000 ? temp.doubleValue / 100.0 : temp.doubleValue / 10.0
-                    if c > 0 && c < 85 {
-                        snap.temperatureC = c
-                    }
-                }
-
-                if let adapter = dict["AdapterDetails"] as? [String: Any] {
-                    let watts = (adapter["Watts"] as? NSNumber)?.intValue ?? 0
-                    let name = (adapter["Name"] as? String) ?? (adapter["Description"] as? String) ?? "Power Adapter"
-                    let aVolt = ((adapter["AdapterVoltage"] as? NSNumber)?.doubleValue ?? 0) / 1000.0
-                    let aAmp = ((adapter["Current"] as? NSNumber)?.doubleValue ?? 0) / 1000.0
-                    if watts > 0 || !name.isEmpty {
-                        snap.adapter = PowerAdapterInfo(watts: watts, name: name, voltageV: aVolt, amperageA: aAmp)
-                    }
-                }
-            }
-        }
-
-        return snap
-    }
-
-    private static func decodeManufactureDate(_ raw: Any) -> Date? {
-        if let date = raw as? Date {
-            let yr = Calendar.current.component(.year, from: date)
-            return (1990...2040).contains(yr) && date <= Date() ? date : nil
-        }
-        if let num = raw as? NSNumber {
-            let val = num.intValue
-            // Standard SBS 16-bit packed ManufactureDate: day=(val&0x1F), month=((val>>5)&0x0F), year=1980+((val>>9)&0x7F)
-            let day = val & 0x1F
-            let month = (val >> 5) & 0x0F
-            let year = 1980 + ((val >> 9) & 0x7F)
-            guard (1990...2040).contains(year), (1...12).contains(month), (1...31).contains(day) else {
-                return nil
-            }
-            var comps = DateComponents()
-            comps.year = year
-            comps.month = month
-            comps.day = day
-            guard let date = Calendar(identifier: .gregorian).date(from: comps), date <= Date() else {
-                return nil
-            }
-            return date
-        }
-        if let str = raw as? String {
-            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-            for fmt in ["yyyy-MM-dd", "yyyy/MM/dd", "MM/dd/yyyy"] {
-                let df = DateFormatter()
-                df.locale = Locale(identifier: "en_US_POSIX")
-                df.dateFormat = fmt
-                if let d = df.date(from: trimmed) {
-                    let yr = Calendar.current.component(.year, from: d)
-                    if (1990...2040).contains(yr) && d <= Date() { return d }
-                }
-            }
-        }
-        return nil
     }
 }

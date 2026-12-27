@@ -79,6 +79,21 @@ struct DevicesTab: View {
                 }
             }
 
+            if let usbNote = peripherals.usbStatusNote {
+                VoltCard(cornerRadius: 12, padding: 10) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "cable.connector")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 1)
+                        Text(usbNote)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
             if visibleDevices.isEmpty {
                 VoltCard(cornerRadius: 13, padding: 16) {
                     VStack(spacing: 6) {

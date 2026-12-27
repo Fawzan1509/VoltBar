@@ -68,13 +68,13 @@ final class SleepDrainTracker: ObservableObject {
         }
         UserDefaults.standard.removeObject(forKey: pendingKey)
 
-        // Allow battery telemetry a brief moment to settle after wake
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             guard let self else { return }
             let nowSnap = self.snapshotProvider()
             guard nowSnap.hasBattery else { return }
 
-            let duration = Date().timeIntervalSince(pre.timestamp)
+            let wakeTime = Date()
+            let duration = wakeTime.timeIntervalSince(pre.timestamp)
             guard !pre.isPluggedIn, !nowSnap.isPluggedIn, duration >= 300 else {
                 return
             }
@@ -82,29 +82,105 @@ final class SleepDrainTracker: ObservableObject {
             let pctLost = max(0, pre.percent - nowSnap.percent)
             let mAhLost = max(0, pre.currentChargemAh - nowSnap.currentChargemAh)
 
-            let session = SleepSession(
-                sleepStart: pre.timestamp,
-                wakeTime: Date(),
-                startPercent: pre.percent,
-                endPercent: nowSnap.percent,
-                percentLost: pctLost,
-                mAhLost: mAhLost,
-                durationSeconds: duration
-            )
+            // Parse DarkWake / wake reasons off the main thread strictly inside [sleep, wake]
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let wakeInfo = Self.parseWakeReasons(from: pre.timestamp, to: wakeTime)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    let session = SleepSession(
+                        sleepStart: pre.timestamp,
+                        wakeTime: wakeTime,
+                        startPercent: pre.percent,
+                        endPercent: nowSnap.percent,
+                        percentLost: pctLost,
+                        mAhLost: mAhLost,
+                        durationSeconds: duration,
+                        darkWakeCount: wakeInfo.darkWakeCount,
+                        wakeReasons: wakeInfo.topReasons
+                    )
 
-            self.lastSession = session
-            self.sessions.append(session)
-            if self.sessions.count > self.maxStoredSessions {
-                self.sessions.removeFirst(self.sessions.count - self.maxStoredSessions)
-                self.rewriteSessions()
-            } else {
-                self.appendSession(session)
-            }
+                    self.lastSession = session
+                    self.sessions.append(session)
+                    if self.sessions.count > self.maxStoredSessions {
+                        self.sessions.removeFirst(self.sessions.count - self.maxStoredSessions)
+                        self.rewriteSessions()
+                    } else {
+                        self.appendSession(session)
+                    }
 
-            if self.settings.sleepDrainAlertEnabled && pctLost >= self.settings.sleepDrainThreshold {
-                self.alerts.notifySleepDrain(session: session, threshold: self.settings.sleepDrainThreshold)
+                    if self.settings.sleepDrainAlertEnabled && pctLost >= self.settings.sleepDrainThreshold {
+                        self.alerts.notifySleepDrain(session: session, threshold: self.settings.sleepDrainThreshold)
+                    }
+                }
             }
         }
+    }
+
+    private static func parseWakeReasons(from start: Date, to end: Date) -> (darkWakeCount: Int, topReasons: [String]) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        proc.arguments = ["-g", "log"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+
+        do {
+            try proc.run()
+        } catch {
+            return (0, [])
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard let output = String(data: data, encoding: .utf8) else { return (0, []) }
+
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
+
+        var darkWakes = 0
+        var counts: [String: Int] = [:]
+
+        for raw in output.split(separator: "\n") {
+            let line = String(raw)
+            guard line.contains("DarkWake") || line.contains("Wake from") else { continue }
+            guard line.count >= 25 else { continue }
+            let prefix = String(line.prefix(25))
+            guard let ts = df.date(from: prefix), ts >= start, ts <= end else { continue }
+
+            if line.contains("DarkWake") {
+                darkWakes += 1
+            }
+
+            let label = classifyWakeReason(line)
+            counts[label, default: 0] += 1
+        }
+
+        let top = counts
+            .sorted { $0.value > $1.value }
+            .prefix(3)
+            .map { $0.key }
+
+        return (darkWakes, Array(top))
+    }
+
+    private static func classifyWakeReason(_ line: String) -> String {
+        let lower = line.lowercased()
+        if lower.contains("bt") || lower.contains("bluetooth") || lower.contains("airplay") || lower.contains("blue") {
+            return "Bluetooth"
+        }
+        if lower.contains("rtc") || lower.contains("alarm") || lower.contains("maintenance") {
+            return "RTC Alarm"
+        }
+        if lower.contains("network") || lower.contains("en0") || lower.contains("wlan") || lower.contains("wifi") || lower.contains("spindump") || lower.contains("tcpkeepalive") || lower.contains("powernap") {
+            return "Network / Power Nap"
+        }
+        if lower.contains("usb") || lower.contains("lid") || lower.contains("xhci") || lower.contains("clamshell") {
+            return "USB / Lid"
+        }
+        if lower.contains("useractivity") || lower.contains("hid") || lower.contains("keyboard") || lower.contains("trackpad") {
+            return "User Activity"
+        }
+        return "System Maintenance"
     }
 
     private func loadSessions() {

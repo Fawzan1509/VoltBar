@@ -2,10 +2,14 @@ import AppKit
 import SwiftUI
 
 enum VoltPalette {
+    /// Warm amber (#F59E0B) used for On Hold / AC Idle states so it contrasts sharply against green plugged-in shading.
+    static let onHoldAmber = Color(red: 0.96, green: 0.62, blue: 0.04)
+
     static func batteryAccent(for snapshot: BatterySnapshot) -> Color {
         if !snapshot.hasBattery { return .blue }
-        if snapshot.isCharging { return .green }
+        if snapshot.isCharging && snapshot.batteryPowerW > 0.15 { return .green }
         if snapshot.isFullyCharged && snapshot.isPluggedIn { return .green }
+        if snapshot.isOnHold { return onHoldAmber }
         if snapshot.percent <= 15 { return .red }
         if snapshot.percent <= 25 { return .orange }
         if snapshot.isPluggedIn { return .blue }

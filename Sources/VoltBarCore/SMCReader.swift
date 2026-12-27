@@ -1,17 +1,18 @@
 import Foundation
 import IOKit
 
-struct SMCTelemetry {
-    var available: Bool = false
-    var batteryCurrentA: Double?
-    var batteryVoltageV: Double?
-    var systemPowerW: Double?
-    var batteryTempC: Double?
-    var fanRPMs: [Int] = []
+public struct SMCTelemetry {
+    public var available: Bool = false
+    public var batteryCurrentA: Double?
+    public var batteryVoltageV: Double?
+    public var systemPowerW: Double?
+    public var batteryTempC: Double?
+    public var fanRPMs: [Int] = []
+    public init() {}
 }
 
 /// Safe, read-only AppleSMC reader for battery current/voltage, system power, battery thermistors, and fan RPMs.
-final class SMCReader {
+public final class SMCReader {
     private static let kSMCKernelIndex: UInt32 = 2
     private static let kSMCCmdReadKeyInfo: UInt8 = 9
     private static let kSMCCmdReadBytes: UInt8 = 5
@@ -27,11 +28,13 @@ final class SMCReader {
     private var preferredPowerKeyIndex: Int = 0
     private let maxFailures = 5
 
+    public init() {}
+
     deinit {
         close()
     }
 
-    func read() -> SMCTelemetry {
+    public func read() -> SMCTelemetry {
         var out = SMCTelemetry()
         guard consecutiveFailures < maxFailures else { return out }
         guard ensureOpen() else {

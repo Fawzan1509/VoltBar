@@ -5,16 +5,23 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 APP_DIR="$ROOT/VoltBar.app"
 CONTENTS="$APP_DIR/Contents"
 
-echo "==> Building VoltBar (release)..."
+echo "==> Building VoltBar, voltbar CLI, and VoltBarWidgets (release)..."
 cd "$ROOT"
 swift build --disable-sandbox -c release
 
-BIN="$(swift build --disable-sandbox -c release --show-bin-path)/VoltBar"
+BIN_DIR="$(swift build --disable-sandbox -c release --show-bin-path)"
+BIN="$BIN_DIR/VoltBar"
+CLI_BIN="$BIN_DIR/VoltBarCLI"
+WIDGET_BIN="$BIN_DIR/VoltBarWidgets"
 
 echo "==> Assembling VoltBar.app..."
 rm -rf "$APP_DIR"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 cp "$BIN" "$CONTENTS/MacOS/VoltBar"
+# Note: default macOS APFS is case-insensitive, so `VoltBar` and `voltbar` cannot coexist
+# in Contents/MacOS/. Store the CLI as `voltbar-cli` and symlink it to /usr/local/bin/voltbar.
+cp "$CLI_BIN" "$CONTENTS/MacOS/voltbar-cli"
+chmod +x "$CONTENTS/MacOS/VoltBar" "$CONTENTS/MacOS/voltbar-cli"
 
 cat > "$CONTENTS/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -38,9 +45,9 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.2.1</string>
+    <string>1.3.0</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>4</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -54,6 +61,46 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+if [ -f "$WIDGET_BIN" ]; then
+    echo "==> Embedding VoltBarWidgets.appex..."
+    APPEX="$CONTENTS/PlugIns/VoltBarWidgets.appex/Contents"
+    mkdir -p "$APPEX/MacOS"
+    cp "$WIDGET_BIN" "$APPEX/MacOS/VoltBarWidgets"
+    cat > "$APPEX/Info.plist" <<'WPLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>VoltBar Widgets</string>
+    <key>CFBundleExecutable</key>
+    <string>VoltBarWidgets</string>
+    <key>CFBundleIdentifier</key>
+    <string>local.voltbar.app.widgets</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>VoltBarWidgets</string>
+    <key>CFBundlePackageType</key>
+    <string>XPC!</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.3.0</string>
+    <key>CFBundleVersion</key>
+    <string>4</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.widgetkit-extension</string>
+    </dict>
+</dict>
+</plist>
+WPLIST
+fi
 
 echo "==> Generating minimalist AppIcon.icns..."
 ICNS_OUT="$CONTENTS/Resources/AppIcon.icns"
@@ -136,6 +183,10 @@ try! icns.write(to: URL(fileURLWithPath: outPath))
 SWIFT
 
 echo "==> Ad-hoc code signing..."
-codesign --force --deep --sign - "$APP_DIR"
+codesign --force --sign - "$CONTENTS/MacOS/voltbar-cli"
+if [ -d "$CONTENTS/PlugIns/VoltBarWidgets.appex" ]; then
+    codesign --force --sign - "$CONTENTS/PlugIns/VoltBarWidgets.appex"
+fi
+codesign --force --sign - "$APP_DIR"
 
 echo "==> Done: $APP_DIR"

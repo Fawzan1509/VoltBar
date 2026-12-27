@@ -2,26 +2,44 @@ import CoreBluetooth
 import Foundation
 import IOKit
 
-/// Discovers Bluetooth HID, BLE GATT Battery Service (180F/2A19), and AirPods Continuity broadcasts while Devices tab is visible.
+/// Discovers Bluetooth HID, BLE GATT Battery Service (180F/2A19), AirPods Continuity broadcasts,
+/// and optional USB iOS/iPadOS devices (via public IOKit + optional libimobiledevice `ideviceinfo`).
 final class PeripheralMonitor: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published private(set) var devices: [PeripheralDevice] = []
     @Published private(set) var isScanning: Bool = false
     @Published private(set) var bluetoothState: CBManagerState = .unknown
+    @Published private(set) var usbStatusNote: String? = nil
 
     private var central: CBCentralManager?
     private var connectedPeripherals: [UUID: CBPeripheral] = [:]
     private var hidTimer: Timer?
     private var active = false
+    private var usbCheckEnabled = true
 
     private let batteryServiceUUID = CBUUID(string: "180F")
     private let batteryLevelUUID = CBUUID(string: "2A19")
+
+    func setUSBCheckEnabled(_ enabled: Bool) {
+        usbCheckEnabled = enabled
+        if !enabled {
+            usbStatusNote = nil
+            devices.removeAll { $0.id.hasPrefix("usb-ios-") }
+        }
+    }
 
     func start() {
         guard !active else { return }
         active = true
         scanHIDDevices()
+        if usbCheckEnabled {
+            scanUSBiOSDevicesAsync()
+        }
         hidTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
-            self?.scanHIDDevices()
+            guard let self else { return }
+            self.scanHIDDevices()
+            if self.usbCheckEnabled {
+                self.scanUSBiOSDevicesAsync()
+            }
         }
         hidTimer?.tolerance = 3.0
         if central == nil {
@@ -45,9 +63,47 @@ final class PeripheralMonitor: NSObject, ObservableObject, CBCentralManagerDeleg
 
     func refreshNow() {
         scanHIDDevices()
+        if usbCheckEnabled {
+            scanUSBiOSDevicesAsync()
+        }
         if active && central?.state == .poweredOn {
             startBLEScan()
         }
+    }
+
+    /// Passive IOKit HID-only check safe to run during existing adaptive ticks (zero BLE scanning).
+    func readPassiveHIDDevices() -> [PeripheralDevice] {
+        var found: [PeripheralDevice] = []
+        let classes = ["AppleDeviceManagementHIDEventService", "AppleHSBluetoothDevice"]
+        for cls in classes {
+            var iterator: io_iterator_t = 0
+            guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(cls), &iterator) == KERN_SUCCESS else { continue }
+            defer { IOObjectRelease(iterator) }
+
+            var entry = IOIteratorNext(iterator)
+            while entry != 0 {
+                defer {
+                    IOObjectRelease(entry)
+                    entry = IOIteratorNext(iterator)
+                }
+                var propsRef: Unmanaged<CFMutableDictionary>?
+                guard IORegistryEntryCreateCFProperties(entry, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+                      let dict = propsRef?.takeRetainedValue() as? [String: Any],
+                      let pct = (dict["BatteryPercent"] as? NSNumber)?.intValue,
+                      pct >= 0 && pct <= 100 else { continue }
+
+                let name = (dict["Product"] as? String) ?? "Bluetooth Accessory"
+                let serial = (dict["SerialNumber"] as? String) ?? (dict["DeviceAddress"] as? String) ?? name
+                found.append(PeripheralDevice(
+                    id: "hid-\(serial)",
+                    name: name,
+                    kind: classifyKind(name),
+                    batteryPercent: pct,
+                    source: "Bluetooth HID"
+                ))
+            }
+        }
+        return found
     }
 
     private func startBLEScan() {
@@ -55,7 +111,6 @@ final class PeripheralMonitor: NSObject, ObservableObject, CBCentralManagerDeleg
         isScanning = true
         central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
 
-        // Also query already-connected GATT Battery Service peripherals
         let existing = central.retrieveConnectedPeripherals(withServices: [batteryServiceUUID])
         for p in existing where connectedPeripherals[p.identifier] == nil {
             connectedPeripherals[p.identifier] = p
@@ -151,7 +206,6 @@ final class PeripheralMonitor: NSObject, ObservableObject, CBCentralManagerDeleg
         var rightChg = flipped ? cFlagA : cFlagB
         var caseChg = caseCharging
 
-        // Extended 17+ byte packets may carry 1% precision + MSB charging flag
         if bytes.count >= 17 {
             let b14 = bytes[14], b15 = bytes[15], b16 = bytes[16]
             if b14 != 0xFF && (b14 & 0x7F) <= 100 {
@@ -186,41 +240,131 @@ final class PeripheralMonitor: NSObject, ObservableObject, CBCentralManagerDeleg
         )
     }
 
-    // MARK: - IOKit Bluetooth HID Devices (Magic Mouse, Keyboard, Trackpad)
+    // MARK: - IOKit Bluetooth HID Devices
 
     private func scanHIDDevices() {
-        let classes = ["AppleDeviceManagementHIDEventService", "AppleHSBluetoothDevice"]
-        for cls in classes {
-            var iterator: io_iterator_t = 0
-            guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(cls), &iterator) == KERN_SUCCESS else { continue }
-            defer { IOObjectRelease(iterator) }
+        let found = readPassiveHIDDevices()
+        DispatchQueue.main.async {
+            for dev in found {
+                self.upsert(dev)
+            }
+        }
+    }
 
-            var entry = IOIteratorNext(iterator)
-            while entry != 0 {
-                defer {
-                    IOObjectRelease(entry)
-                    entry = IOIteratorNext(iterator)
-                }
-                var propsRef: Unmanaged<CFMutableDictionary>?
-                guard IORegistryEntryCreateCFProperties(entry, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
-                      let dict = propsRef?.takeRetainedValue() as? [String: Any],
-                      let pct = (dict["BatteryPercent"] as? NSNumber)?.intValue,
-                      pct >= 0 && pct <= 100 else { continue }
+    // MARK: - Phase 5: Optional USB iOS/iPadOS via Public IOKit + Optional `ideviceinfo`
 
-                let name = (dict["Product"] as? String) ?? "Bluetooth Accessory"
-                let serial = (dict["SerialNumber"] as? String) ?? (dict["DeviceAddress"] as? String) ?? name
-                let dev = PeripheralDevice(
-                    id: "hid-\(serial)",
-                    name: name,
-                    kind: classifyKind(name),
-                    batteryPercent: pct,
-                    source: "Bluetooth HID"
-                )
+    private func scanUSBiOSDevicesAsync() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self, self.active else { return }
+            let hasAppleUSB = Self.detectAppleUSBDevice()
+            guard hasAppleUSB else {
                 DispatchQueue.main.async {
-                    self.upsert(dev)
+                    self.usbStatusNote = nil
+                    self.devices.removeAll { $0.id.hasPrefix("usb-ios-") }
+                }
+                return
+            }
+
+            let candidates = ["/opt/homebrew/bin/ideviceinfo", "/usr/local/bin/ideviceinfo"]
+            guard let tool = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+                DispatchQueue.main.async {
+                    self.usbStatusNote = "Apple USB device detected. Install libimobiledevice (brew install libimobiledevice) for USB iOS battery health."
+                }
+                return
+            }
+
+            let nameOut = Self.runTool(tool, args: ["-k", "DeviceName"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let batteryOut = Self.runTool(tool, args: ["-q", "com.apple.mobile.battery"]) else {
+                DispatchQueue.main.async {
+                    self.usbStatusNote = "Trust this Mac on your iPhone/iPad to read USB battery health."
+                }
+                return
+            }
+
+            var kv: [String: String] = [:]
+            for line in batteryOut.split(separator: "\n") {
+                let parts = line.split(separator: ":", maxSplits: 1)
+                if parts.count == 2 {
+                    kv[parts[0].trimmingCharacters(in: .whitespaces)] = parts[1].trimmingCharacters(in: .whitespaces)
+                }
+            }
+
+            guard let pctStr = kv["BatteryCurrentCapacity"], let pct = Int(pctStr) else {
+                DispatchQueue.main.async {
+                    self.usbStatusNote = "Trust this Mac on your iPhone/iPad to read USB battery health."
+                }
+                return
+            }
+
+            let isCharging = (kv["BatteryIsCharging"]?.lowercased() == "true")
+            let cycles = kv["CycleCount"].flatMap(Int.init)
+            let nomCap = kv["NominalChargeCapacity"].flatMap(Int.init)
+            let designCap = kv["DesignCapacity"].flatMap(Int.init)
+            var healthDetail = isCharging ? "USB · Charging" : "USB"
+            if let nomCap, let designCap, designCap > 0 {
+                let h = min(100, Int((Double(nomCap) / Double(designCap) * 100.0).rounded()))
+                healthDetail += " · Health \(h)%"
+            }
+            if let cycles {
+                healthDetail += " · \(cycles) cyc"
+            }
+
+            let devName = (nameOut?.isEmpty == false ? nameOut! : "iPhone / iPad")
+            let dev = PeripheralDevice(
+                id: "usb-ios-\(devName)",
+                name: devName,
+                kind: .other,
+                batteryPercent: pct,
+                source: healthDetail
+            )
+            DispatchQueue.main.async {
+                self.usbStatusNote = nil
+                self.upsert(dev)
+            }
+        }
+    }
+
+    private static func detectAppleUSBDevice() -> Bool {
+        var iterator: io_iterator_t = 0
+        guard let matching = IOServiceMatching("IOUSBDevice") else { return false }
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else { return false }
+        defer { IOObjectRelease(iterator) }
+
+        var entry = IOIteratorNext(iterator)
+        while entry != 0 {
+            defer {
+                IOObjectRelease(entry)
+                entry = IOIteratorNext(iterator)
+            }
+            if let vid = IORegistryEntryCreateCFProperty(entry, "idVendor" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber,
+               vid.intValue == 0x05AC {
+                if let pname = IORegistryEntryCreateCFProperty(entry, "USB Product Name" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String {
+                    let lower = pname.lowercased()
+                    if lower.contains("iphone") || lower.contains("ipad") || lower.contains("ipod") {
+                        return true
+                    }
                 }
             }
         }
+        return false
+    }
+
+    private static func runTool(_ path: String, args: [String]) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: path)
+        proc.arguments = args
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     private func upsert(_ device: PeripheralDevice) {

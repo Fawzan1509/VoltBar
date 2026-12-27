@@ -1,0 +1,234 @@
+import Foundation
+import IOKit
+import IOKit.ps
+
+/// Shared read-only IOKit + AppleSMC hardware telemetry reader used by both VoltBar and the `voltbar` CLI.
+public final class HardwareTelemetryReader {
+    private let smc = SMCReader()
+
+    public init() {}
+
+    public func read() -> CoreBatteryReading {
+        var snap = readIORegistryAndPowerSources()
+        snap.timestamp = Date()
+        snap.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        snap.thermalState = ProcessInfo.processInfo.thermalState
+
+        let smcData = smc.read()
+        snap.smcAvailable = smcData.available
+        snap.smcVoltageV = smcData.batteryVoltageV
+        snap.smcAmperageA = smcData.batteryCurrentA
+        snap.smcSystemPowerW = smcData.systemPowerW
+        snap.smcTemperatureC = smcData.batteryTempC
+        snap.fanRPMs = smcData.fanRPMs
+        return snap
+    }
+
+    private func readIORegistryAndPowerSources() -> CoreBatteryReading {
+        var snap = CoreBatteryReading()
+
+        // 1. IOPowerSources
+        if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+           let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef],
+           !list.isEmpty {
+            var foundBattery = false
+            for ps in list {
+                guard let desc = IOPSGetPowerSourceDescription(info, ps)?.takeUnretainedValue() as? [String: Any] else { continue }
+                let type = desc[kIOPSTypeKey] as? String ?? ""
+                if type != kIOPSInternalBatteryType { continue }
+                foundBattery = true
+                if let cur = desc[kIOPSCurrentCapacityKey] as? Int,
+                   let max = desc[kIOPSMaxCapacityKey] as? Int, max > 0 {
+                    snap.percent = Int((Double(cur) / Double(max) * 100.0).rounded())
+                }
+                snap.isCharging = (desc[kIOPSIsChargingKey] as? Bool) ?? false
+                snap.isPluggedIn = (desc[kIOPSPowerSourceStateKey] as? String) == kIOPSACPowerValue
+                snap.isFullyCharged = (desc[kIOPSIsChargedKey] as? Bool) ?? false
+
+                if let tte = desc[kIOPSTimeToEmptyKey] as? Int, tte > 0 {
+                    snap.timeToEmptyMinutes = tte
+                }
+                if let ttf = desc[kIOPSTimeToFullChargeKey] as? Int, ttf > 0 {
+                    snap.timeToFullMinutes = ttf
+                }
+                break
+            }
+            snap.hasBattery = foundBattery
+        } else {
+            snap.hasBattery = false
+            snap.isPluggedIn = true
+        }
+
+        // 2. IORegistry AppleSmartBattery (supports classic + macOS 27 BatteryData sub-dict)
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+        if service != 0 {
+            defer { IOObjectRelease(service) }
+            var propsRef: Unmanaged<CFMutableDictionary>?
+            if IORegistryEntryCreateCFProperties(service, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+               let dict = propsRef?.takeRetainedValue() as? [String: Any] {
+                let bData = dict["BatteryData"] as? [String: Any]
+
+                func intVal(_ key: String, fallbackSubKey: String? = nil) -> Int? {
+                    if let n = dict[key] as? NSNumber { return n.intValue }
+                    if let sub = fallbackSubKey ?? Optional(key), let n = bData?[sub] as? NSNumber { return n.intValue }
+                    return nil
+                }
+
+                snap.hasBattery = true
+                snap.designCapacitymAh = intVal("DesignCapacity") ?? 0
+                snap.nominalCapacitymAh = intVal("NominalChargeCapacity") ?? 0
+
+                if let rawMax = intVal("AppleRawMaxCapacity") {
+                    snap.rawMaxCapacitymAh = rawMax
+                } else if let full = bData?["FullChargeCapacity"] as? NSNumber {
+                    snap.rawMaxCapacitymAh = full.intValue
+                } else if let maxCap = dict["MaxCapacity"] as? NSNumber, maxCap.intValue > 100 {
+                    snap.rawMaxCapacitymAh = maxCap.intValue
+                } else {
+                    snap.rawMaxCapacitymAh = snap.nominalCapacitymAh
+                }
+
+                snap.currentChargemAh = intVal("AppleRawCurrentCapacity", fallbackSubKey: "RemainingCapacity")
+                    ?? intVal("CurrentCapacity")
+                    ?? 0
+
+                if let health = bData?["MaximumCapacityPercent"] as? NSNumber {
+                    snap.appleHealthPercent = health.intValue
+                } else if let health = dict["BatteryHealthMaximumCapacityPercent"] as? NSNumber {
+                    snap.appleHealthPercent = health.intValue
+                }
+
+                snap.cycleCount = intVal("CycleCount") ?? 0
+                snap.designCycleCount = intVal("DesignCycleCount9C") ?? 1000
+
+                if let mfgRaw = dict["ManufactureDate"] ?? bData?["ManufactureDate"] {
+                    snap.manufactureDate = Self.decodeManufactureDate(mfgRaw)
+                }
+
+                if let v = dict["Voltage"] as? NSNumber {
+                    snap.voltageV = v.doubleValue / 1000.0
+                }
+                if let a = dict["Amperage"] as? NSNumber {
+                    snap.amperageA = Double(a.int64Value) / 1000.0
+                }
+                if let temp = dict["Temperature"] as? NSNumber {
+                    let c = temp.doubleValue > 1000 ? temp.doubleValue / 100.0 : temp.doubleValue / 10.0
+                    if c > 0 && c < 85 {
+                        snap.temperatureC = c
+                    }
+                }
+
+                if let adapter = dict["AdapterDetails"] as? [String: Any] {
+                    let watts = (adapter["Watts"] as? NSNumber)?.intValue ?? 0
+                    let name = (adapter["Name"] as? String) ?? (adapter["Description"] as? String) ?? "Power Adapter"
+                    let aVolt = ((adapter["AdapterVoltage"] as? NSNumber)?.doubleValue ?? 0) / 1000.0
+                    let aAmp = ((adapter["Current"] as? NSNumber)?.doubleValue ?? 0) / 1000.0
+                    if watts > 0 || !name.isEmpty {
+                        snap.adapter = CoreAdapterInfo(watts: watts, name: name, voltageV: aVolt, amperageA: aAmp)
+                    }
+                }
+
+                // Phase 1.1: Per-cell voltages (mV)
+                if let cellsRaw = bData?["CellVoltage"] as? [NSNumber] {
+                    let mvs = cellsRaw.map(\.intValue).filter { $0 > 1500 && $0 < 5000 }
+                    if !mvs.isEmpty {
+                        snap.cellVoltages = CellVoltageInfo(millivolts: mvs)
+                    }
+                }
+
+                // Phase 1.2: LifetimeData
+                if let ltDict = bData?["LifetimeData"] as? [String: Any] {
+                    let opHrs = (ltDict["TotalOperatingTime"] as? NSNumber)?.intValue
+                    let maxT = (ltDict["MaximumTemperature"] as? NSNumber).flatMap { Self.decodeLifetimeTemp($0.doubleValue) }
+                    let minT = (ltDict["MinimumTemperature"] as? NSNumber).flatMap { Self.decodeLifetimeTemp($0.doubleValue) }
+                    let maxChg = (ltDict["MaximumChargeCurrent"] as? NSNumber).flatMap { v -> Double? in
+                        let a = abs(v.doubleValue) / 1000.0
+                        return a > 0 && a < 30 ? a : nil
+                    }
+                    let maxDis = (ltDict["MaximumDischargeCurrent"] as? NSNumber).flatMap { v -> Double? in
+                        let a = abs(v.doubleValue) / 1000.0
+                        return a > 0 && a < 40 ? a : nil
+                    }
+                    let stats = LifetimeStats(
+                        totalOperatingHours: opHrs.flatMap { $0 > 0 ? $0 : nil },
+                        maxTemperatureC: maxT,
+                        minTemperatureC: minT,
+                        maxChargeCurrentA: maxChg,
+                        maxDischargeCurrentA: maxDis
+                    )
+                    if stats.hasAnyValue {
+                        snap.lifetimeStats = stats
+                    }
+                }
+
+                // Phase 1.3: PowerTelemetryData (negotiated USB-PD input)
+                if let ptd = dict["PowerTelemetryData"] as? [String: Any] {
+                    let vIn = (ptd["SystemVoltageIn"] as? NSNumber).flatMap { v -> Double? in
+                        let volts = v.doubleValue / 1000.0
+                        return volts > 0 && volts < 60 ? volts : nil
+                    }
+                    let aIn = (ptd["SystemCurrentIn"] as? NSNumber).flatMap { a -> Double? in
+                        let amps = a.doubleValue / 1000.0
+                        return amps >= 0 && amps < 20 ? amps : nil
+                    }
+                    let loadW = (ptd["SystemLoad"] as? NSNumber).flatMap { w -> Double? in
+                        let watts = w.doubleValue / 1000.0
+                        return watts >= 0 && watts < 500 ? watts : nil
+                    }
+                    if vIn != nil || aIn != nil || loadW != nil {
+                        snap.powerTelemetry = PowerTelemetryInfo(
+                            systemVoltageInV: vIn,
+                            systemCurrentInA: aIn,
+                            systemLoadW: loadW
+                        )
+                    }
+                }
+            }
+        }
+
+        return snap
+    }
+
+    private static func decodeLifetimeTemp(_ raw: Double) -> Double? {
+        // Handle decicelsius (e.g. 425 => 42.5°C) vs whole °C (e.g. 42 => 42.0°C)
+        let candidate = abs(raw) > 100 ? raw / 10.0 : raw
+        return (-20.0...90.0).contains(candidate) ? candidate : nil
+    }
+
+    public static func decodeManufactureDate(_ raw: Any) -> Date? {
+        if let date = raw as? Date {
+            let yr = Calendar.current.component(.year, from: date)
+            return (1990...2040).contains(yr) && date <= Date() ? date : nil
+        }
+        if let num = raw as? NSNumber {
+            let val = num.intValue
+            let day = val & 0x1F
+            let month = (val >> 5) & 0x0F
+            let year = 1980 + ((val >> 9) & 0x7F)
+            guard (1990...2040).contains(year), (1...12).contains(month), (1...31).contains(day) else {
+                return nil
+            }
+            var comps = DateComponents()
+            comps.year = year
+            comps.month = month
+            comps.day = day
+            guard let date = Calendar(identifier: .gregorian).date(from: comps), date <= Date() else {
+                return nil
+            }
+            return date
+        }
+        if let str = raw as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            for fmt in ["yyyy-MM-dd", "yyyy/MM/dd", "MM/dd/yyyy"] {
+                let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.dateFormat = fmt
+                if let d = df.date(from: trimmed) {
+                    let yr = Calendar.current.component(.year, from: d)
+                    if (1990...2040).contains(yr) && d <= Date() { return d }
+                }
+            }
+        }
+        return nil
+    }
+}
