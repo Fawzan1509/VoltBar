@@ -388,12 +388,21 @@ struct BatterySnapshot: Equatable {
     }
 
     var effectiveAmperageA: Double {
-        if let a = smcAmperageA { return a }
+        if let smcA = smcAmperageA {
+            // Cross-check SMC B0AC sign against IORegistry AppleSmartBattery Amperage
+            // (>0 charging, <0 discharging). If signs disagree, trust IORegistry sign.
+            if abs(amperageA) > 0.01 && abs(smcA) > 0.01 && (smcA > 0) != (amperageA > 0) {
+                return amperageA > 0 ? abs(smcA) : -abs(smcA)
+            }
+            return smcA
+        }
         return amperageA
     }
 
+    /// True signed battery power in watts (+ charging, - discharging, 0.0 idle).
     var batteryPowerW: Double {
-        effectiveVoltageV * effectiveAmperageA
+        let raw = effectiveVoltageV * effectiveAmperageA
+        return abs(raw) < 0.15 ? 0.0 : raw
     }
 
     var rawHealthPercent: Int? {

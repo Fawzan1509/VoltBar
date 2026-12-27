@@ -202,15 +202,28 @@ struct HistoryTab: View {
     private var chartHeaderLabel: String {
         switch uiState.historyMetric {
         case .charge: return "Charge Level (%)"
-        case .power: return "Power Draw (W)"
+        case .power: return "Battery Power (W)"
         case .temp: return "Temperature (\(settings.tempUnit.title))"
         }
+    }
+
+    /// Normalizes legacy unsigned unplugged entries (power_w > 0 while on battery) without mutating disk logs.
+    private func signedPowerW(for sample: HistorySample) -> Double {
+        let w = sample.powerW
+        if abs(w) < 0.15 { return 0.0 }
+        if !sample.isPluggedIn && w > 0 { return -w }
+        return w
+    }
+
+    private func formatSignedWatts(_ w: Double) -> String {
+        if abs(w) < 0.15 { return "0.0W" }
+        return w > 0 ? String(format: "+%.1fW", w) : String(format: "−%.1fW", abs(w))
     }
 
     private func metricValue(for sample: HistorySample) -> Double? {
         switch uiState.historyMetric {
         case .charge: return Double(sample.percent)
-        case .power: return sample.powerW
+        case .power: return signedPowerW(for: sample)
         case .temp: return sample.temperatureC.map { settings.tempUnit.value($0) }
         }
     }
@@ -220,8 +233,16 @@ struct HistoryTab: View {
         case .charge:
             return 0...100
         case .power:
-            let maxW = max(10.0, (samples.map(\.powerW).max() ?? 10.0) * 1.15)
-            return 0...maxW
+            let vals = samples.map { signedPowerW(for: $0) }
+            let rawMin = vals.min() ?? 0.0
+            let rawMax = vals.max() ?? 0.0
+            let lo = min(0.0, rawMin * 1.15)
+            let hi = max(0.0, rawMax * 1.15)
+            if hi - lo < 6.0 {
+                let pad = (6.0 - (hi - lo)) / 2.0
+                return (lo - pad)...(hi + pad)
+            }
+            return lo...hi
         case .temp:
             let vals = samples.compactMap { $0.temperatureC.map { settings.tempUnit.value($0) } }
             let lo = (vals.min() ?? settings.tempUnit.value(20)) - 2
@@ -230,12 +251,43 @@ struct HistoryTab: View {
         }
     }
 
+    private func powerLineGradient(for domain: ClosedRange<Double>) -> LinearGradient {
+        let span = max(0.001, domain.upperBound - domain.lowerBound)
+        let zeroStop = max(0.0, min(1.0, (domain.upperBound - 0.0) / span))
+        return LinearGradient(
+            stops: [
+                .init(color: .green, location: 0.0),
+                .init(color: .green, location: zeroStop),
+                .init(color: .blue, location: zeroStop),
+                .init(color: .blue, location: 1.0)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
+    private func powerAreaGradient(for domain: ClosedRange<Double>) -> LinearGradient {
+        let span = max(0.001, domain.upperBound - domain.lowerBound)
+        let zeroStop = max(0.0, min(1.0, (domain.upperBound - 0.0) / span))
+        return LinearGradient(
+            stops: [
+                .init(color: Color.green.opacity(0.28), location: 0.0),
+                .init(color: Color.green.opacity(0.04), location: zeroStop),
+                .init(color: Color.blue.opacity(0.04), location: zeroStop),
+                .init(color: Color.blue.opacity(0.28), location: 1.0)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
     private var chartView: some View {
         let domain = yDomain
         let plotted = samples.compactMap { s -> (sample: HistorySample, value: Double)? in
             guard let v = metricValue(for: s) else { return nil }
             return (s, v)
         }
+        let baseline: Double = uiState.historyMetric == .power ? 0.0 : domain.lowerBound
 
         return Chart {
             // Subtle background shading for plugged-in intervals
@@ -246,32 +298,51 @@ struct HistoryTab: View {
                     yStart: .value("Min", domain.lowerBound),
                     yEnd: .value("Max", domain.upperBound)
                 )
-                .foregroundStyle(Color.green.opacity(colorScheme == .dark ? 0.11 : 0.08))
+                .foregroundStyle(Color.green.opacity(colorScheme == .dark ? 0.10 : 0.07))
+            }
+
+            if uiState.historyMetric == .power {
+                RuleMark(y: .value("Zero", 0.0))
+                    .foregroundStyle(Color.primary.opacity(0.35))
+                    .lineStyle(StrokeStyle(lineWidth: 0.9, dash: [3, 3]))
             }
 
             ForEach(plotted, id: \.sample.id) { item in
                 AreaMark(
                     x: .value("Time", item.sample.timestamp),
-                    yStart: .value("Base", domain.lowerBound),
+                    yStart: .value("Base", baseline),
                     yEnd: .value("Value", item.value)
                 )
                 .foregroundStyle(
-                    LinearGradient(
-                        colors: [metricColor.opacity(0.28), metricColor.opacity(0.02)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
+                    uiState.historyMetric == .power
+                        ? powerAreaGradient(for: domain)
+                        : LinearGradient(
+                            colors: [metricColor.opacity(0.28), metricColor.opacity(0.02)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                 )
                 LineMark(
                     x: .value("Time", item.sample.timestamp),
                     y: .value("Value", item.value)
                 )
-                .foregroundStyle(metricColor)
+                .foregroundStyle(
+                    uiState.historyMetric == .power
+                        ? powerLineGradient(for: domain)
+                        : LinearGradient(colors: [metricColor, metricColor], startPoint: .top, endPoint: .bottom)
+                )
                 .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 .interpolationMethod(.catmullRom)
             }
 
             if let sel = scrubbedSample, let val = metricValue(for: sel) {
+                let pointColor: Color = {
+                    guard uiState.historyMetric == .power else { return metricColor }
+                    let w = signedPowerW(for: sel)
+                    if w > 0.15 { return .green }
+                    if w < -0.15 { return sel.isPluggedIn ? .orange : .blue }
+                    return .secondary
+                }()
                 RuleMark(x: .value("Selected", sel.timestamp))
                     .foregroundStyle(Color.primary.opacity(0.45))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -279,7 +350,7 @@ struct HistoryTab: View {
                     x: .value("Selected", sel.timestamp),
                     y: .value("Value", val)
                 )
-                .foregroundStyle(metricColor)
+                .foregroundStyle(pointColor)
                 .symbolSize(46)
             }
         }
@@ -347,7 +418,7 @@ struct HistoryTab: View {
     private func yAxisText(_ v: Double) -> String {
         switch uiState.historyMetric {
         case .charge: return "\(Int(v.rounded()))%"
-        case .power: return String(format: "%.0fW", v)
+        case .power: return formatSignedWatts(v).replacingOccurrences(of: ".0W", with: "W")
         case .temp: return String(format: "%.0f%@", v, settings.tempUnit.title)
         }
     }
@@ -361,6 +432,8 @@ struct HistoryTab: View {
             timeStr = s.timestamp.formatted(.dateTime.month(.abbreviated).day().hour().minute())
         }
         let optionHeld = NSEvent.modifierFlags.contains(.option)
+        let w = signedPowerW(for: s)
+        let wFormatted = formatSignedWatts(w)
 
         return HStack(spacing: 4) {
             Text(timeStr)
@@ -370,7 +443,7 @@ struct HistoryTab: View {
 
             if optionHeld {
                 let tempStr = s.temperatureC.map { " · \(settings.tempUnit.format($0, decimals: 1))" } ?? ""
-                Text(String(format: "· %d%% · %.1fW%@", s.percent, s.powerW, tempStr))
+                Text("· \(s.percent)% · \(wFormatted)\(tempStr)")
                     .font(.system(size: 9.5, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .lineLimit(1)
@@ -388,11 +461,31 @@ struct HistoryTab: View {
                         }
                     }
                 case .power:
-                    let sign = s.isCharging ? "+" : "−"
-                    Text(String(format: "· %@%.1fW", sign, s.powerW))
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(s.isCharging ? Color.green : Color.primary)
-                        .monospacedDigit()
+                    if w > 0.15 {
+                        Text("· \(wFormatted) (Charging)")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.green)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    } else if w < -0.15 && s.isPluggedIn {
+                        Text("· \(wFormatted) (Deficit)")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.orange)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    } else if w < -0.15 {
+                        Text("· \(wFormatted)")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.blue)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    } else {
+                        Text(s.isPluggedIn ? "· 0.0W (AC)" : "· 0.0W")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
                 case .temp:
                     let txt = s.temperatureC.map { settings.tempUnit.format($0, decimals: 1) } ?? "—"
                     Text("· \(txt)")
@@ -410,21 +503,21 @@ struct HistoryTab: View {
         case .charge:
             let minPct = samples.map(\.percent).min() ?? 0
             let maxPct = samples.map(\.percent).max() ?? 0
-            let avgPower = samples.map(\.powerW).reduce(0, +) / Double(samples.count)
+            let avgPower = samples.map { signedPowerW(for: $0) }.reduce(0, +) / Double(samples.count)
             HStack(spacing: 8) {
                 summaryChip(label: "Min", value: "\(minPct)%")
                 summaryChip(label: "Max", value: "\(maxPct)%")
-                summaryChip(label: "Avg Power", value: String(format: "%.1fW", avgPower))
+                summaryChip(label: "Avg Power", value: formatSignedWatts(avgPower))
             }
         case .power:
-            let powers = samples.map(\.powerW)
+            let powers = samples.map { signedPowerW(for: $0) }
             let minW = powers.min() ?? 0
             let maxW = powers.max() ?? 0
             let avgW = powers.reduce(0, +) / Double(powers.count)
             HStack(spacing: 8) {
-                summaryChip(label: "Min W", value: String(format: "%.1fW", minW))
-                summaryChip(label: "Max W", value: String(format: "%.1fW", maxW))
-                summaryChip(label: "Avg W", value: String(format: "%.1fW", avgW))
+                summaryChip(label: "Min W", value: formatSignedWatts(minW))
+                summaryChip(label: "Max W", value: formatSignedWatts(maxW))
+                summaryChip(label: "Avg W", value: formatSignedWatts(avgW))
             }
         case .temp:
             let temps = samples.compactMap(\.temperatureC)

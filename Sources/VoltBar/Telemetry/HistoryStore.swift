@@ -37,7 +37,7 @@ final class HistoryStore: ObservableObject {
             percent: snap.percent,
             isPluggedIn: snap.isPluggedIn,
             isCharging: snap.isCharging,
-            powerW: snap.smcSystemPowerW ?? abs(snap.batteryPowerW),
+            powerW: snap.batteryPowerW,
             temperatureC: snap.effectiveTemperatureC,
             healthPercent: snap.headlineHealthPercent
         )
