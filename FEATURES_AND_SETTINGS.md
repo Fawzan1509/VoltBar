@@ -1,6 +1,6 @@
-# VoltBar — Features & Settings Guide (v1.3.0)
+# VoltBar — Features & Settings Guide (v1.3.1)
 
-**VoltBar** (`v1.3.0`, bundle ID `local.voltbar.app`) is a native macOS menu bar battery, power, and peripheral monitoring utility built with Swift, SwiftUI, AppKit, Charts, IOKit, CoreBluetooth, UserNotifications, ServiceManagement, AppIntents, WidgetKit, Carbon, and Darwin `libproc`.
+**VoltBar** (`v1.3.1`, bundle ID `local.voltbar.app`) is a native macOS menu bar battery, power, and peripheral monitoring utility built with Swift, SwiftUI, AppKit, Charts, IOKit, CoreBluetooth, UserNotifications, ServiceManagement, AppIntents, WidgetKit, Carbon, and Darwin `libproc`.
 
 - **Minimum OS:** macOS 14.0 (native Liquid Glass via `NSGlassEffectView` on macOS 26+, interactive glass on macOS 27+)
 - **Architecture:** `arm64` menu bar agent (`LSUIElement = true`) + shared `VoltBarCore` library + bundled `voltbar` CLI + `VoltBarWidgets` extension
