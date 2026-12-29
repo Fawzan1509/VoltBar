@@ -105,11 +105,20 @@ public final class HardwareTelemetryReader {
                     snap.manufactureDate = Self.decodeManufactureDate(mfgRaw)
                 }
 
-                if let v = dict["Voltage"] as? NSNumber {
+                if let v = (dict["Voltage"] as? NSNumber) ?? (bData?["Voltage"] as? NSNumber) {
                     snap.voltageV = v.doubleValue / 1000.0
                 }
-                if let a = dict["Amperage"] as? NSNumber {
-                    snap.amperageA = Double(a.int64Value) / 1000.0
+                // Prefer InstantAmperage over Amperage (checking top-level and BatteryData),
+                // decoding 64-bit signed two's-complement safely so negative discharge never collapses to 0.
+                let rawCurrent = Self.signedInt64(dict["InstantAmperage"])
+                    ?? Self.signedInt64(bData?["InstantAmperage"])
+                    ?? Self.signedInt64(dict["Amperage"])
+                    ?? Self.signedInt64(bData?["Amperage"])
+                if let mA = rawCurrent {
+                    let amps = Double(mA) / 1000.0
+                    if amps >= -25.0 && amps <= 25.0 {
+                        snap.amperageA = amps
+                    }
                 }
                 if let temp = dict["Temperature"] as? NSNumber {
                     let c = temp.doubleValue > 1000 ? temp.doubleValue / 100.0 : temp.doubleValue / 10.0
@@ -123,8 +132,19 @@ public final class HardwareTelemetryReader {
                     let name = (adapter["Name"] as? String) ?? (adapter["Description"] as? String) ?? "Power Adapter"
                     let aVolt = ((adapter["AdapterVoltage"] as? NSNumber)?.doubleValue ?? 0) / 1000.0
                     let aAmp = ((adapter["Current"] as? NSNumber)?.doubleValue ?? 0) / 1000.0
+                    let mfg = adapter["Manufacturer"] as? String
+                    let modelID = (adapter["AdapterID"] as? NSNumber).map { "\($0.intValue)" }
+                        ?? (adapter["Model"] as? String)
+                        ?? (adapter["SerialString"] as? String)
                     if watts > 0 || !name.isEmpty {
-                        snap.adapter = CoreAdapterInfo(watts: watts, name: name, voltageV: aVolt, amperageA: aAmp)
+                        snap.adapter = CoreAdapterInfo(
+                            watts: watts,
+                            name: name,
+                            voltageV: aVolt,
+                            amperageA: aAmp,
+                            manufacturer: mfg,
+                            modelID: modelID
+                        )
                     }
                 }
 
@@ -187,6 +207,21 @@ public final class HardwareTelemetryReader {
         }
 
         return snap
+    }
+
+    private static func signedInt64(_ raw: Any?) -> Int64? {
+        guard let raw else { return nil }
+        if let u = raw as? UInt64 {
+            return Int64(bitPattern: u)
+        }
+        if let i = raw as? Int64 {
+            return i
+        }
+        if let n = raw as? NSNumber {
+            // Check CFNumber unsigned 64-bit / int64 two's-complement cleanly
+            return n.int64Value
+        }
+        return nil
     }
 
     private static func decodeLifetimeTemp(_ raw: Double) -> Double? {

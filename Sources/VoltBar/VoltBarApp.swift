@@ -9,6 +9,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
     private var uiState: UIState!
     private var history: HistoryStore!
     private var healthLog: HealthLogStore!
+    private var adapterProfiles: AdapterProfileStore!
     private var hudController: FloatingHUDController!
     private var alerts: AlertManager!
     private var monitor: BatteryMonitor!
@@ -33,6 +34,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         uiState = UIState()
         history = HistoryStore()
         healthLog = HealthLogStore()
+        adapterProfiles = AdapterProfileStore()
         hudController = FloatingHUDController(settings: settings)
         alerts = AlertManager(settings: settings, hudController: hudController)
         peripherals = PeripheralMonitor()
@@ -71,6 +73,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.history.record(snap)
             self.healthLog.record(snap)
+            self.adapterProfiles.record(snapshot: snap)
             self.alerts.evaluate(snapshot: snap, settings: self.settings)
             if self.settings.peripheralLowBatteryAlertEnabled {
                 let passive = self.peripherals.readPassiveHIDDevices()
@@ -97,6 +100,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             monitor: monitor,
             history: history,
             healthLog: healthLog,
+            adapterProfiles: adapterProfiles,
             sleepTracker: sleepTracker,
             peripherals: peripherals,
             processEnergy: processEnergy,

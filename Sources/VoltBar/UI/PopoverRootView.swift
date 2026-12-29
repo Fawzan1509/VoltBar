@@ -8,14 +8,16 @@ struct PopoverRootView: View {
     @EnvironmentObject private var peripherals: PeripheralMonitor
     @EnvironmentObject private var keepAwake: KeepAwakeManager
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Namespace private var tabNamespace
 
     var onRefresh: () -> Void
     var onClose: () -> Void
+    var onTogglePin: () -> Void
 
     private var accent: Color {
-        VoltPalette.batteryAccent(for: monitor.snapshot)
+        VoltPalette.batteryAccent(for: monitor.snapshot, colorScheme: colorScheme)
     }
 
     var body: some View {
@@ -32,23 +34,40 @@ struct PopoverRootView: View {
             Divider()
                 .opacity(settings.liquidGlassEnabled ? 0.25 : 0.6)
 
-            ScrollView(.vertical, showsIndicators: false) {
-                Group {
-                    switch settings.selectedTab {
-                    case .overview:
-                        OverviewTab()
-                    case .history:
-                        HistoryTab()
-                    case .devices:
-                        DevicesTab()
-                    case .power:
-                        PowerTab()
-                    case .settings:
-                        SettingsTab()
+            ScrollViewReader { scrollProxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    Group {
+                        switch settings.selectedTab {
+                        case .overview:
+                            OverviewTab()
+                        case .history:
+                            HistoryTab()
+                        case .devices:
+                            DevicesTab()
+                        case .power:
+                            PowerTab()
+                        case .settings:
+                            SettingsTab()
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 12)
+                    .padding(.bottom, 20)
+                }
+                .modifier(BottomScrollFadeMask(fadeHeight: 14))
+                .onChange(of: uiState.scrollToBatteryWear) { _, shouldScroll in
+                    guard shouldScroll, settings.selectedTab == .power else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        if reduceMotion {
+                            scrollProxy.scrollTo("batteryWearSection", anchor: .top)
+                        } else {
+                            withAnimation(.snappy(duration: 0.28)) {
+                                scrollProxy.scrollTo("batteryWearSection", anchor: .top)
+                            }
+                        }
+                        uiState.scrollToBatteryWear = false
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -129,6 +148,29 @@ struct PopoverRootView: View {
             .onHover { uiState.hoveredControl = $0 ? "hdr.glass" : (uiState.hoveredControl == "hdr.glass" ? nil : uiState.hoveredControl) }
             .help("Toggle Liquid Glass theme")
 
+            Button(action: onTogglePin) {
+                let hovered = uiState.hoveredControl == "hdr.pin"
+                Image(systemName: uiState.isPinned ? "pin.fill" : "pin")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(uiState.isPinned ? Color.accentColor : (hovered ? Color.primary : Color.secondary))
+                    .frame(width: 26, height: 26)
+                    .background(
+                        uiState.isPinned
+                            ? VoltPalette.selectedChipFill(colorScheme: colorScheme)
+                            : (colorScheme == .dark ? Color.white.opacity(hovered ? 0.14 : 0.07) : Color.black.opacity(hovered ? 0.10 : 0.05)),
+                        in: Circle()
+                    )
+                    .overlay {
+                        if uiState.isPinned {
+                            Circle().strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1)
+                        }
+                    }
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .onHover { uiState.hoveredControl = $0 ? "hdr.pin" : (uiState.hoveredControl == "hdr.pin" ? nil : uiState.hoveredControl) }
+            .help(uiState.isPinned ? "Unpin and re-dock window" : "Pin window floating on screen")
+
             Button(action: onRefresh) {
                 let hovered = uiState.hoveredControl == "hdr.refresh"
                 Image(systemName: "arrow.clockwise")
@@ -153,8 +195,14 @@ struct PopoverRootView: View {
                 let isSelected = settings.selectedTab == tab
                 let isHovered = uiState.hoveredTab == tab
                 Button {
-                    withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
+                    guard settings.selectedTab != tab else { return }
+                    Haptics.alignment()
+                    if reduceMotion {
                         settings.selectedTab = tab
+                    } else {
+                        withAnimation(.snappy(duration: 0.24, extraBounce: 0.04)) {
+                            settings.selectedTab = tab
+                        }
                     }
                 } label: {
                     VStack(spacing: 2) {
@@ -163,7 +211,7 @@ struct PopoverRootView: View {
                         Text(tab.title)
                             .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
                     }
-                    .foregroundStyle(isSelected || isHovered ? Color.primary : Color.secondary)
+                    .foregroundStyle(isSelected || isHovered ? Color.primary : VoltPalette.secondaryCaption(colorScheme: colorScheme))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.vertical, 5)
                     .background {
@@ -172,10 +220,15 @@ struct PopoverRootView: View {
                                 ? (colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.68))
                                 : (colorScheme == .dark ? Color.white.opacity(0.13) : Color.white)
                             let shadowColor = Color.black.opacity(colorScheme == .dark ? 0.22 : 0.08)
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(fillColor)
-                                .shadow(color: shadowColor, radius: 3, y: 1)
-                                .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
+                            let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            if reduceMotion {
+                                shape.fill(fillColor)
+                                    .shadow(color: shadowColor, radius: 3, y: 1)
+                            } else {
+                                shape.fill(fillColor)
+                                    .shadow(color: shadowColor, radius: 3, y: 1)
+                                    .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
+                            }
                         } else if isHovered {
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
                                 .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
@@ -237,15 +290,18 @@ struct PopoverRootView: View {
 
     private var footerStatusText: String {
         let s = monitor.snapshot
-        if let adapter = s.adapter, s.isPluggedIn, adapter.watts > 0 {
-            return "\(adapter.watts)W adapter"
-        }
-        if let est = s.effectiveTimeEstimateText(mode: settings.timeEstimateMode) {
-            if settings.showClockTimeEstimate, let clk = s.projectedClockLabel(mode: settings.timeEstimateMode) {
-                return "\(est) · \(clk)"
+        if s.isPluggedIn {
+            let phaseText = s.chargePhase?.rawValue ?? s.statusLabel
+            if let adapter = s.adapter, adapter.watts > 0 {
+                return "\(adapter.watts)W Adapter · \(phaseText)"
             }
-            return est
+            return "AC Power · \(phaseText)"
         }
-        return s.statusLabel
+        let source = s.smcAvailable ? "AppleSMC" : "IORegistry"
+        if let sysW = s.smcSystemPowerW, sysW >= 0.15 {
+            return String(format: "%@ · %.1fW System", source, sysW)
+        }
+        let cadence = settings.menuBarMode.requiresFastPolling ? "3s" : (s.isLowPowerMode ? "45s" : "30s")
+        return "\(source) · \(cadence)"
     }
 }

@@ -6,6 +6,7 @@ struct SettingsTab: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var uiState: UIState
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -92,6 +93,7 @@ struct SettingsTab: View {
                                 let key = "mb.\(mode.rawValue)"
                                 let hovered = uiState.hoveredControl == key
                                 Button {
+                                    Haptics.alignment()
                                     settings.menuBarMode = mode
                                 } label: {
                                     Text(mode.title)
@@ -100,11 +102,17 @@ struct SettingsTab: View {
                                         .minimumScaleFactor(0.85)
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 5)
-                                        .foregroundStyle(selected ? .white : .primary)
+                                        .foregroundStyle(selected ? Color.accentColor : Color.primary)
                                         .background(
-                                            selected ? Color.accentColor : Color.primary.opacity(hovered ? 0.12 : 0.06),
+                                            selected ? VoltPalette.selectedChipFill(colorScheme: colorScheme) : Color.primary.opacity(hovered ? 0.12 : 0.06),
                                             in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                                         )
+                                        .overlay {
+                                            if selected {
+                                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                    .strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1)
+                                            }
+                                        }
                                         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
@@ -128,6 +136,7 @@ struct SettingsTab: View {
                                     menuBarMode: settings.menuBarMode
                                 )
                                 Button {
+                                    Haptics.alignment()
                                     settings.menuBarIconStyle = style
                                 } label: {
                                     HStack(spacing: 5) {
@@ -141,11 +150,17 @@ struct SettingsTab: View {
                                     }
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
-                                    .foregroundStyle(selected ? .white : .primary)
+                                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
                                     .background(
-                                        selected ? Color.accentColor : Color.primary.opacity(hovered ? 0.12 : 0.06),
+                                        selected ? VoltPalette.selectedChipFill(colorScheme: colorScheme) : Color.primary.opacity(hovered ? 0.12 : 0.06),
                                         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     )
+                                    .overlay {
+                                        if selected {
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1)
+                                        }
+                                    }
                                     .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
@@ -304,9 +319,28 @@ struct SettingsTab: View {
                 }
             }
 
+            SectionLabel(text: "Overview Layout")
+            overviewLayoutCard
+
             SectionLabel(text: "General")
             VoltCard(cornerRadius: 14, padding: 12) {
                 VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        Text("Capacity Unit")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("", selection: $settings.capacityUnit) {
+                            ForEach(CapacityUnit.allCases) { u in
+                                Text(u.title).tag(u)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 110)
+                    }
+
+                    Divider().opacity(0.4)
                     HStack {
                         Text("Time Estimate")
                             .font(.system(size: 11.5))
@@ -374,6 +408,9 @@ struct SettingsTab: View {
                     cliInstallRow
 
                     Divider().opacity(0.4)
+                    updateCheckRow
+
+                    Divider().opacity(0.4)
                     HStack {
                         Text("Launch at Login")
                             .font(.system(size: 11.5))
@@ -410,6 +447,153 @@ struct SettingsTab: View {
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
                 .padding(.horizontal, 4)
+        }
+    }
+
+    private var overviewLayoutCard: some View {
+        let ordered = settings.orderedOverviewCardIDs
+        return VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(spacing: 7) {
+                ForEach(Array(ordered.enumerated()), id: \.element.id) { idx, card in
+                    let visible = settings.isOverviewCardVisible(card)
+                    HStack(spacing: 7) {
+                        Button {
+                            Haptics.alignment()
+                            settings.toggleOverviewCardVisibility(card)
+                        } label: {
+                            Image(systemName: visible ? "eye.fill" : "eye.slash")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(visible ? Color.accentColor : Color.secondary)
+                                .frame(width: 22, height: 22)
+                                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Label(card.title, systemImage: card.systemImage)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(visible ? Color.primary : Color.secondary)
+
+                        Spacer()
+
+                        Button {
+                            Haptics.alignment()
+                            settings.moveOverviewCard(card, offset: -1)
+                        } label: {
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(idx > 0 ? Color.primary : Color.secondary.opacity(0.3))
+                                .frame(width: 22, height: 22)
+                                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(idx == 0)
+
+                        Button {
+                            Haptics.alignment()
+                            settings.moveOverviewCard(card, offset: 1)
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(idx < ordered.count - 1 ? Color.primary : Color.secondary.opacity(0.3))
+                                .frame(width: 22, height: 22)
+                                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(idx == ordered.count - 1)
+                    }
+                    if idx < ordered.count - 1 {
+                        Divider().opacity(0.3)
+                    }
+                }
+            }
+        }
+    }
+
+    private var updateCheckRow: some View {
+        let localVersion = UpdateChecker.currentVersion()
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Updates (v\(localVersion))")
+                        .font(.system(size: 11.5))
+                    updateStatusCaption
+                }
+                Spacer()
+                Button {
+                    guard uiState.updateCheckState != .checking else { return }
+                    Haptics.alignment()
+                    uiState.updateCheckState = .checking
+                    UpdateChecker.checkNow { state in
+                        uiState.updateCheckState = state
+                    }
+                } label: {
+                    let hovered = uiState.hoveredControl == "set.update"
+                    Group {
+                        if uiState.updateCheckState == .checking {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Text("Check for Updates")
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(hovered ? 0.14 : 0.08), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .onHover { uiState.hoveredControl = $0 ? "set.update" : (uiState.hoveredControl == "set.update" ? nil : uiState.hoveredControl) }
+            }
+
+            if case .available(_, let url) = uiState.updateCheckState {
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 10))
+                        Text("Download Release")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(VoltPalette.selectedChipFill(colorScheme: colorScheme), in: Capsule())
+                    .overlay(Capsule().strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusCaption: some View {
+        switch uiState.updateCheckState {
+        case .idle:
+            Text("Manual check only — zero background requests")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.tertiary)
+        case .checking:
+            Text("Checking GitHub releases…")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+        case .upToDate(let v):
+            Text("You're up to date (v\(v))")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.green)
+        case .available(let v, _):
+            Text("\(v) available")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+        case .error(let msg):
+            Text(msg)
+                .font(.system(size: 9.5))
+                .foregroundStyle(.orange)
         }
     }
 

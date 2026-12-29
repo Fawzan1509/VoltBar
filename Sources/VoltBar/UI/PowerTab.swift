@@ -6,6 +6,7 @@ import VoltBarCore
 struct PowerTab: View {
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var healthLog: HealthLogStore
+    @EnvironmentObject private var adapterProfiles: AdapterProfileStore
     @EnvironmentObject private var processEnergy: ProcessEnergyMonitor
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var uiState: UIState
@@ -89,7 +90,7 @@ struct PowerTab: View {
                     if !snap.fanRPMs.isEmpty {
                         ForEach(Array(snap.fanRPMs.enumerated()), id: \.offset) { idx, rpm in
                             Divider().opacity(0.4)
-                            statRow(snap.fanRPMs.count == 1 ? "Fan Speed" : "Fan \(idx + 1)", "\(rpm) RPM")
+                            statRow(snap.fanRPMs.count == 1 ? "Fan Speed" : "Fan \(idx + 1)", "\(rpm.formatted()) RPM")
                         }
                     }
                     Divider().opacity(0.4)
@@ -143,9 +144,15 @@ struct PowerTab: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
+
+                if !adapterProfiles.profiles.isEmpty {
+                    Divider().opacity(0.4).padding(.top, 6)
+                    savedChargersSection
+                }
             }
 
             SectionLabel(text: "Battery Wear")
+                .id("batteryWearSection")
             VoltCard(cornerRadius: 14, padding: 12) {
                 VStack(alignment: .leading, spacing: 8) {
                     statRow("macOS Health", snap.appleHealthPercent.map { "\($0)%" } ?? "—")
@@ -156,13 +163,13 @@ struct PowerTab: View {
                         statRow("Battery Age", age)
                     }
                     Divider().opacity(0.4)
-                    statRow("Design Capacity", snap.designCapacitymAh > 0 ? "\(snap.designCapacitymAh) mAh" : "—")
+                    statRow("Design Capacity", snap.designCapacitymAh > 0 ? "\(snap.designCapacitymAh.formatted()) mAh" : "—")
                     Divider().opacity(0.4)
-                    statRow("Full Charge (raw)", snap.rawMaxCapacitymAh > 0 ? "\(snap.rawMaxCapacitymAh) mAh" : "—")
+                    statRow("Full Charge (raw)", snap.rawMaxCapacitymAh > 0 ? "\(snap.rawMaxCapacitymAh.formatted()) mAh" : "—")
                     Divider().opacity(0.4)
-                    statRow("Nominal Capacity", snap.nominalCapacitymAh > 0 ? "\(snap.nominalCapacitymAh) mAh" : "—")
+                    statRow("Nominal Capacity", snap.nominalCapacitymAh > 0 ? "\(snap.nominalCapacitymAh.formatted()) mAh" : "—")
                     Divider().opacity(0.4)
-                    statRow("Cycle Count", "\(snap.cycleCount) / \(snap.designCycleCount)")
+                    statRow("Cycle Count", "\(snap.cycleCount.formatted()) / \(snap.designCycleCount.formatted())")
 
                     if healthLog.entries.count >= 2 {
                         Divider().opacity(0.4)
@@ -467,6 +474,103 @@ struct PowerTab: View {
         }
     }
 
+    private var savedChargersSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                Haptics.alignment()
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    uiState.savedChargersExpanded.toggle()
+                }
+            } label: {
+                let hovered = uiState.hoveredControl == "pwr.chargers"
+                HStack(spacing: 6) {
+                    Image(systemName: uiState.savedChargersExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Text("Saved Chargers")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text("\(adapterProfiles.profiles.count)")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                .padding(.vertical, 3)
+                .padding(.horizontal, 2)
+                .background(hovered ? Color.primary.opacity(0.05) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .onHover { uiState.hoveredControl = $0 ? "pwr.chargers" : (uiState.hoveredControl == "pwr.chargers" ? nil : uiState.hoveredControl) }
+
+            if uiState.savedChargersExpanded {
+                VStack(spacing: 6) {
+                    ForEach(adapterProfiles.profiles) { profile in
+                        VStack(alignment: .leading, spacing: 3) {
+                            if uiState.editingProfileID == profile.id {
+                                HStack(spacing: 6) {
+                                    TextField("Charger name", text: $uiState.editingProfileName)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11))
+                                        .onSubmit {
+                                            adapterProfiles.rename(id: profile.id, to: uiState.editingProfileName)
+                                            uiState.editingProfileID = nil
+                                        }
+                                    Button {
+                                        adapterProfiles.rename(id: profile.id, to: uiState.editingProfileName)
+                                        uiState.editingProfileID = nil
+                                    } label: {
+                                        Text("Save")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .background(VoltPalette.selectedChipFill(colorScheme: colorScheme), in: Capsule())
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            } else {
+                                HStack {
+                                    Text(profile.displayName)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(profile.ratedWatts > 0 ? "\(profile.ratedWatts)W" : "USB")
+                                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                }
+                                let peakStr = profile.peakObservedW > 0.2 ? String(format: "Peak %.1fW", profile.peakObservedW) : "Peak —"
+                                let tempStr = profile.avgChargeTempC.map { " · Avg \(settings.tempUnit.format($0, decimals: 1))" } ?? ""
+                                let sessStr = " · \(profile.sessionCount)x"
+                                let lastStr = " · \(profile.lastUsed.formatted(.dateTime.month(.abbreviated).day()))"
+                                Text("\(peakStr)\(tempStr)\(sessStr)\(lastStr)")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(VoltPalette.secondaryCaption(colorScheme: colorScheme))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contextMenu {
+                            Button("Rename…") {
+                                uiState.editingProfileName = profile.displayName
+                                uiState.editingProfileID = profile.id
+                            }
+                            Button("Remove Profile", role: .destructive) {
+                                adapterProfiles.remove(id: profile.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func flowNode(icon: String, label: String, value: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 3) {
@@ -480,6 +584,7 @@ struct PowerTab: View {
             Text(value)
                 .font(.system(size: 12, weight: .bold, design: .rounded))
                 .monospacedDigit()
+                .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
         }
     }
 
@@ -492,6 +597,7 @@ struct PowerTab: View {
             Text(value)
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .monospacedDigit()
+                .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
         }
     }
 

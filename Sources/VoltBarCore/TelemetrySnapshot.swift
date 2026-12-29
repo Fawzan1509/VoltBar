@@ -1,8 +1,8 @@
 import Foundation
 
 public enum VoltBarVersion {
-    public static let marketing = "1.3.1"
-    public static let build = "5"
+    public static let marketing = "1.4.0"
+    public static let build = "6"
 }
 
 public enum CellBalanceStatus: String, Codable, Equatable {
@@ -86,12 +86,46 @@ public struct CoreAdapterInfo: Codable, Equatable {
     public var name: String = ""
     public var voltageV: Double = 0
     public var amperageA: Double = 0
+    public var manufacturer: String? = nil
+    public var modelID: String? = nil
 
-    public init(watts: Int = 0, name: String = "", voltageV: Double = 0, amperageA: Double = 0) {
+    public init(
+        watts: Int = 0,
+        name: String = "",
+        voltageV: Double = 0,
+        amperageA: Double = 0,
+        manufacturer: String? = nil,
+        modelID: String? = nil
+    ) {
         self.watts = watts
         self.name = name
         self.voltageV = voltageV
         self.amperageA = amperageA
+        self.manufacturer = manufacturer
+        self.modelID = modelID
+    }
+}
+
+public enum ChargePhase: String, Codable, Equatable {
+    case onHold = "On Hold"
+    case full = "Full"
+    case fastCharge = "Fast Charge"
+    case charging = "Charging"
+    case tapering = "Tapering"
+    case trickle = "Trickle"
+    case deficit = "Power Deficit"
+
+    public static func classify(pluggedIn: Bool, charging: Bool, percent: Int, batteryPowerW: Double) -> ChargePhase? {
+        guard pluggedIn else { return nil }
+        if batteryPowerW < -0.15 { return .deficit }
+        if !charging {
+            return percent >= 99 ? .full : .onHold
+        }
+        if percent >= 80 && batteryPowerW >= 3.0 { return .tapering }
+        if batteryPowerW >= 25.0 && percent < 80 { return .fastCharge }
+        if batteryPowerW >= 8.0 && percent < 80 { return .charging }
+        if batteryPowerW > 0.15 && batteryPowerW < 3.0 { return .trickle }
+        return percent >= 99 ? .full : .onHold
     }
 }
 
@@ -158,18 +192,35 @@ public struct CoreBatteryReading {
     }
 
     public var effectiveAmperageA: Double {
-        if let smcA = smcAmperageA {
-            if abs(amperageA) > 0.01 && abs(smcA) > 0.01 && (smcA > 0) != (amperageA > 0) {
+        let ioValid = abs(amperageA) > 0.001
+        if let smcA = smcAmperageA, abs(smcA) > 0.001 {
+            // Cross-check SMC B0AC sign against IORegistry signed current (>0 charging, <0 discharging).
+            if ioValid && (smcA > 0) != (amperageA > 0) {
                 return amperageA > 0 ? abs(smcA) : -abs(smcA)
             }
             return smcA
         }
-        return amperageA
+        if ioValid {
+            return amperageA
+        }
+        // Fallback when unplugged and both B0AC and IORegistry report 0: derive negative discharge current from system power.
+        if !isPluggedIn, let sysW = smcSystemPowerW, sysW > 0.15, effectiveVoltageV > 5.0 {
+            return -(sysW / effectiveVoltageV)
+        }
+        return 0.0
     }
 
+    /// True signed battery power in watts (+ charging, - discharging, clamped to [-200, 200], noise < 0.15 W zeroed).
     public var batteryPowerW: Double {
         let raw = effectiveVoltageV * effectiveAmperageA
-        return abs(raw) < 0.15 ? 0.0 : raw
+        let bounded = raw.isFinite && raw >= -200.0 && raw <= 200.0 ? raw : 0.0
+        if abs(bounded) >= 0.15 {
+            return bounded
+        }
+        if !isPluggedIn, let sysW = smcSystemPowerW, sysW >= 0.15, sysW <= 200.0 {
+            return -sysW
+        }
+        return 0.0
     }
 
     public var isOnHold: Bool {

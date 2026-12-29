@@ -65,7 +65,7 @@ struct DevicesTab: View {
                 HStack(spacing: 10) {
                     Image(systemName: "laptopcomputer")
                         .font(.system(size: 20))
-                        .foregroundStyle(VoltPalette.batteryAccent(for: monitor.snapshot))
+                        .foregroundStyle(VoltPalette.batteryAccent(for: monitor.snapshot, colorScheme: colorScheme))
                         .frame(width: 30)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("This Mac")

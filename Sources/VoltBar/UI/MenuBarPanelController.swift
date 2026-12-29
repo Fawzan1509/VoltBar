@@ -15,6 +15,7 @@ final class MenuBarPanelController: NSObject {
     private let monitor: BatteryMonitor
     private let history: HistoryStore
     private let healthLog: HealthLogStore
+    private let adapterProfiles: AdapterProfileStore
     private let sleepTracker: SleepDrainTracker
     private let peripherals: PeripheralMonitor
     private let processEnergy: ProcessEnergyMonitor
@@ -34,6 +35,7 @@ final class MenuBarPanelController: NSObject {
         monitor: BatteryMonitor,
         history: HistoryStore,
         healthLog: HealthLogStore,
+        adapterProfiles: AdapterProfileStore,
         sleepTracker: SleepDrainTracker,
         peripherals: PeripheralMonitor,
         processEnergy: ProcessEnergyMonitor,
@@ -45,6 +47,7 @@ final class MenuBarPanelController: NSObject {
         self.monitor = monitor
         self.history = history
         self.healthLog = healthLog
+        self.adapterProfiles = adapterProfiles
         self.sleepTracker = sleepTracker
         self.peripherals = peripherals
         self.processEnergy = processEnergy
@@ -76,14 +79,17 @@ final class MenuBarPanelController: NSObject {
         panel.isMovableByWindowBackground = false
         panel.appearance = settings.appearanceMode.nsAppearance
 
-        let rootView = PopoverRootView(onRefresh: onRefresh, onClose: { [weak self] in
-            self?.closePanel()
-        })
+        let rootView = PopoverRootView(
+            onRefresh: onRefresh,
+            onClose: { [weak self] in self?.closePanel() },
+            onTogglePin: { [weak self] in self?.togglePin() }
+        )
         .environmentObject(settings)
         .environmentObject(uiState)
         .environmentObject(monitor)
         .environmentObject(history)
         .environmentObject(healthLog)
+        .environmentObject(adapterProfiles)
         .environmentObject(sleepTracker)
         .environmentObject(peripherals)
         .environmentObject(processEnergy)
@@ -357,19 +363,46 @@ final class MenuBarPanelController: NSObject {
         }
     }
 
-    func openPanel() {
+    private func anchoredOrigin() -> NSPoint {
         guard let button = statusItem.button,
-              let btnWindow = button.window else { return }
-
+              let btnWindow = button.window else {
+            return NSPoint(x: 200, y: 400)
+        }
         let btnFrame = btnWindow.convertToScreen(button.convert(button.bounds, to: nil))
         let screen = btnWindow.screen ?? NSScreen.main ?? NSScreen.screens.first
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
         var originX = btnFrame.midX - panelWidth / 2.0
         originX = max(visibleFrame.minX + 10, min(originX, visibleFrame.maxX - panelWidth - 10))
         let originY = btnFrame.minY - panelHeight - 6
+        return NSPoint(x: originX, y: originY)
+    }
 
-        panel.setFrame(NSRect(x: originX, y: originY, width: panelWidth, height: panelHeight), display: true)
+    func togglePin() {
+        uiState.isPinned.toggle()
+        Haptics.alignment()
+        if uiState.isPinned {
+            panel.level = .floating
+            panel.isMovableByWindowBackground = true
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        } else {
+            panel.level = .popUpMenu
+            panel.isMovableByWindowBackground = false
+            panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+            let target = anchoredOrigin()
+            let rect = NSRect(x: target.x, y: target.y, width: panelWidth, height: panelHeight)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.2
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrame(rect, display: true)
+            }
+        }
+    }
+
+    func openPanel() {
+        if !uiState.isPinned {
+            let origin = anchoredOrigin()
+            panel.setFrame(NSRect(x: origin.x, y: origin.y, width: panelWidth, height: panelHeight), display: true)
+        }
         panel.alphaValue = 0
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -380,6 +413,7 @@ final class MenuBarPanelController: NSObject {
             panel.animator().alphaValue = 1
         }
 
+        uiState.popoverVisible = true
         monitor.setPopoverOpen(true)
         processEnergy.start()
         if settings.selectedTab == .devices {
@@ -393,12 +427,14 @@ final class MenuBarPanelController: NSObject {
 
     func closePanel() {
         removeMonitors()
+        uiState.popoverVisible = false
         monitor.setPopoverOpen(false)
         processEnergy.stop()
         peripherals.stop()
         uiState.hoveredTab = nil
         uiState.hoveredControl = nil
         uiState.scrubbedSampleID = nil
+        uiState.lastHapticSampleID = nil
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.12
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
@@ -411,13 +447,15 @@ final class MenuBarPanelController: NSObject {
     private func installMonitors() {
         removeMonitors()
         eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self, self.panel.isVisible else { return }
+            guard let self, self.panel.isVisible, !self.uiState.isPinned else { return }
             self.closePanel()
         }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel.isVisible else { return event }
             if event.keyCode == 53 { // Esc
-                self.closePanel()
+                if !self.uiState.isPinned {
+                    self.closePanel()
+                }
                 return nil
             }
             if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,

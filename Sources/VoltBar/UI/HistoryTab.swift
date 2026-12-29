@@ -49,6 +49,9 @@ struct HistoryTab: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var uiState: UIState
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var rangeNamespace
+    @Namespace private var metricNamespace
 
     private var samples: [HistorySample] {
         history.filtered(hours: settings.historyRangeHours)
@@ -489,6 +492,7 @@ struct HistoryTab: View {
                             selectNearestSample(at: loc, proxy: proxy, geo: geo)
                         case .ended:
                             uiState.scrubbedSampleID = nil
+                            uiState.lastHapticSampleID = nil
                         }
                     }
                     .gesture(
@@ -498,6 +502,7 @@ struct HistoryTab: View {
                             }
                             .onEnded { _ in
                                 uiState.scrubbedSampleID = nil
+                                uiState.lastHapticSampleID = nil
                             }
                     )
             }
@@ -512,6 +517,10 @@ struct HistoryTab: View {
             return
         }
         if let nearest = samples.min(by: { abs($0.timestamp.timeIntervalSince(targetDate)) < abs($1.timestamp.timeIntervalSince(targetDate)) }) {
+            if uiState.lastHapticSampleID != nearest.id {
+                uiState.lastHapticSampleID = nearest.id
+                Haptics.alignment()
+            }
             uiState.scrubbedSampleID = nearest.id
         }
     }
@@ -691,24 +700,39 @@ struct HistoryTab: View {
     }
 
     private func pillSwitcher<T: Hashable>(items: [(T, String)], selected: T, idPrefix: String, onSelect: @escaping (T) -> Void) -> some View {
-        HStack(spacing: 2) {
+        let ns = idPrefix == "hrng" ? rangeNamespace : metricNamespace
+        return HStack(spacing: 2) {
             ForEach(Array(items.enumerated()), id: \.offset) { idx, pair in
                 let isSel = pair.0 == selected
                 let key = "\(idPrefix).\(idx)"
                 let hovered = uiState.hoveredControl == key
                 Button {
-                    onSelect(pair.0)
+                    guard !isSel else { return }
+                    Haptics.alignment()
+                    if reduceMotion {
+                        onSelect(pair.0)
+                    } else {
+                        withAnimation(.snappy(duration: 0.24, extraBounce: 0.04)) {
+                            onSelect(pair.0)
+                        }
+                    }
                 } label: {
                     Text(pair.1)
                         .font(.system(size: 10.5, weight: isSel ? .semibold : .medium))
-                        .foregroundStyle(isSel ? Color.primary : Color.secondary)
+                        .foregroundStyle(isSel ? Color.accentColor : VoltPalette.secondaryCaption(colorScheme: colorScheme))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
                         .background {
                             if isSel {
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white)
-                                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.08), radius: 2, y: 1)
+                                let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                if reduceMotion {
+                                    shape.fill(VoltPalette.selectedChipFill(colorScheme: colorScheme))
+                                        .overlay(shape.strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1))
+                                } else {
+                                    shape.fill(VoltPalette.selectedChipFill(colorScheme: colorScheme))
+                                        .overlay(shape.strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1))
+                                        .matchedGeometryEffect(id: "pill.\(idPrefix)", in: ns)
+                                }
                             } else if hovered {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .fill(Color.primary.opacity(0.06))

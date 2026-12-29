@@ -170,6 +170,84 @@ enum TempUnit: String, CaseIterable, Identifiable {
     }
 }
 
+enum CapacityUnit: String, CaseIterable, Identifiable {
+    case mah
+    case wh
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .mah: return "mAh"
+        case .wh: return "Wh"
+        }
+    }
+
+    var toggled: CapacityUnit { self == .mah ? .wh : .mah }
+}
+
+enum OverviewCardID: String, CaseIterable, Identifiable {
+    case powerBudget
+    case lastSleep
+    case unplugReminder
+    case keepAwake
+
+    var id: String { rawValue }
+
+    static let defaultOrder: [String] = allCases.map(\.rawValue)
+
+    var title: String {
+        switch self {
+        case .powerBudget: return "Power Budget"
+        case .lastSleep: return "Last Sleep"
+        case .unplugReminder: return "Unplug Reminder"
+        case .keepAwake: return "Keep Awake"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .powerBudget: return "gauge.with.dots.needle.33percent"
+        case .lastSleep: return "bed.double.fill"
+        case .unplugReminder: return "bell.badge.fill"
+        case .keepAwake: return "cup.and.saucer.fill"
+        }
+    }
+}
+
+struct AdapterProfile: Codable, Identifiable, Equatable {
+    var id: String
+    var displayName: String
+    var originalName: String
+    var manufacturer: String?
+    var modelID: String?
+    var ratedWatts: Int
+    var peakObservedW: Double
+    var avgChargeTempSumC: Double
+    var avgChargeTempCount: Int
+    var sessionCount: Int
+    var lastUsed: Date
+
+    var avgChargeTempC: Double? {
+        guard avgChargeTempCount > 0 else { return nil }
+        return avgChargeTempSumC / Double(avgChargeTempCount)
+    }
+}
+
+enum UpdateCheckState: Equatable {
+    case idle
+    case checking
+    case upToDate(String)
+    case available(version: String, url: URL)
+    case error(String)
+}
+
+enum Haptics {
+    static func alignment() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+    }
+}
+
 enum HistoryMetric: String, CaseIterable, Identifiable {
     case charge
     case power
@@ -352,6 +430,8 @@ struct PowerAdapterInfo: Equatable {
     var name: String = ""
     var voltageV: Double = 0
     var amperageA: Double = 0
+    var manufacturer: String? = nil
+    var modelID: String? = nil
 }
 
 struct BatterySnapshot: Equatable {
@@ -366,6 +446,7 @@ struct BatterySnapshot: Equatable {
     var timeToEmptyMinutes: Int?
     var timeToFullMinutes: Int?
     var smoothedTimeToEmptyMinutes: Int?
+    var ewmaDischargeW: Double? = nil
     var isPowerDeficit: Bool = false
     var manufactureDate: Date? = nil
 
@@ -403,25 +484,62 @@ struct BatterySnapshot: Equatable {
     }
 
     var effectiveAmperageA: Double {
-        if let smcA = smcAmperageA {
-            // Cross-check SMC B0AC sign against IORegistry AppleSmartBattery Amperage
-            // (>0 charging, <0 discharging). If signs disagree, trust IORegistry sign.
-            if abs(amperageA) > 0.01 && abs(smcA) > 0.01 && (smcA > 0) != (amperageA > 0) {
+        let ioValid = abs(amperageA) > 0.001
+        if let smcA = smcAmperageA, abs(smcA) > 0.001 {
+            // Cross-check SMC B0AC sign against IORegistry signed current (>0 charging, <0 discharging).
+            if ioValid && (smcA > 0) != (amperageA > 0) {
                 return amperageA > 0 ? abs(smcA) : -abs(smcA)
             }
             return smcA
         }
-        return amperageA
+        if ioValid {
+            return amperageA
+        }
+        // Fallback when unplugged and both B0AC and IORegistry report 0: derive negative discharge current from system power.
+        if !isPluggedIn, let sysW = smcSystemPowerW, sysW > 0.15, effectiveVoltageV > 5.0 {
+            return -(sysW / effectiveVoltageV)
+        }
+        return 0.0
     }
 
-    /// True signed battery power in watts (+ charging, - discharging, 0.0 idle).
+    /// True signed battery power in watts (+ charging, - discharging, clamped to [-200, 200], noise < 0.15 W zeroed).
     var batteryPowerW: Double {
         let raw = effectiveVoltageV * effectiveAmperageA
-        return abs(raw) < 0.15 ? 0.0 : raw
+        let bounded = raw.isFinite && raw >= -200.0 && raw <= 200.0 ? raw : 0.0
+        if abs(bounded) >= 0.15 {
+            return bounded
+        }
+        if !isPluggedIn, let sysW = smcSystemPowerW, sysW >= 0.15, sysW <= 200.0 {
+            return -sysW
+        }
+        return 0.0
+    }
+
+    /// Positive discharge magnitude used by Power Budget (preferring signed battery draw, then EWMA, then system power).
+    var powerBudgetCurrentDrawW: Double {
+        if batteryPowerW < -0.15 {
+            return abs(batteryPowerW)
+        }
+        if let ewma = ewmaDischargeW, ewma >= 0.15 {
+            return ewma
+        }
+        if let sysW = smcSystemPowerW, sysW >= 0.15 {
+            return sysW
+        }
+        return 0.0
+    }
+
+    var chargePhase: ChargePhase? {
+        ChargePhase.classify(
+            pluggedIn: isPluggedIn,
+            charging: isCharging,
+            percent: percent,
+            batteryPowerW: batteryPowerW
+        )
     }
 
     var isOnHold: Bool {
-        isPluggedIn && !isCharging && batteryPowerW >= -0.15
+        isPluggedIn && !isCharging && percent < 99 && batteryPowerW >= -0.15
     }
 
     var isCableBottlenecked: Bool {
@@ -561,6 +679,7 @@ final class UIState: ObservableObject {
     @Published var hoveredControl: String? = nil
     @Published var sleepBlockersExpanded: Bool = false
     @Published var scrubbedSampleID: UUID? = nil
+    @Published var lastHapticSampleID: UUID? = nil
     @Published var historyMetric: HistoryMetric = .charge
     @Published var showHiddenDevices: Bool = false
     @Published var reportCopied: Bool = false
@@ -570,6 +689,13 @@ final class UIState: ObservableObject {
     @Published var lifetimeStatsExpanded: Bool = false
     @Published var sleepReasonsExpanded: Bool = false
     @Published var cliInstallCopied: Bool = false
+    @Published var isPinned: Bool = false
+    @Published var popoverVisible: Bool = false
+    @Published var scrollToBatteryWear: Bool = false
+    @Published var savedChargersExpanded: Bool = false
+    @Published var updateCheckState: UpdateCheckState = .idle
+    @Published var editingProfileID: String? = nil
+    @Published var editingProfileName: String = ""
 }
 
 final class AppSettings: ObservableObject {
@@ -662,6 +788,49 @@ final class AppSettings: ObservableObject {
     @Published var usbIosDeviceCheckEnabled: Bool {
         didSet { defaults.set(usbIosDeviceCheckEnabled, forKey: "vb.usbIosDeviceCheckEnabled") }
     }
+    @Published var capacityUnit: CapacityUnit {
+        didSet { defaults.set(capacityUnit.rawValue, forKey: "vb.capacityUnit") }
+    }
+    @Published var overviewCardOrder: [String] {
+        didSet { defaults.set(overviewCardOrder, forKey: "vb.overviewCardOrder") }
+    }
+    @Published var hiddenOverviewCards: [String] {
+        didSet { defaults.set(hiddenOverviewCards, forKey: "vb.hiddenOverviewCards") }
+    }
+
+    var orderedOverviewCardIDs: [OverviewCardID] {
+        var ids = overviewCardOrder.compactMap(OverviewCardID.init(rawValue:))
+        for card in OverviewCardID.allCases where !ids.contains(card) {
+            ids.append(card)
+        }
+        return ids
+    }
+
+    var visibleOrderedOverviewCards: [OverviewCardID] {
+        let hidden = Set(hiddenOverviewCards)
+        return orderedOverviewCardIDs.filter { !hidden.contains($0.rawValue) }
+    }
+
+    func moveOverviewCard(_ card: OverviewCardID, offset: Int) {
+        var current = orderedOverviewCardIDs.map(\.rawValue)
+        guard let idx = current.firstIndex(of: card.rawValue) else { return }
+        let dest = idx + offset
+        guard dest >= 0, dest < current.count else { return }
+        current.swapAt(idx, dest)
+        overviewCardOrder = current
+    }
+
+    func isOverviewCardVisible(_ card: OverviewCardID) -> Bool {
+        !hiddenOverviewCards.contains(card.rawValue)
+    }
+
+    func toggleOverviewCardVisibility(_ card: OverviewCardID) {
+        if let idx = hiddenOverviewCards.firstIndex(of: card.rawValue) {
+            hiddenOverviewCards.remove(at: idx)
+        } else {
+            hiddenOverviewCards.append(card.rawValue)
+        }
+    }
 
     @Published var selectedTab: AppTab = .overview
     @Published var historyRangeHours: Int = 24
@@ -699,7 +868,10 @@ final class AppSettings: ObservableObject {
             "vb.lowTimeThresholdMinutes": 15,
             "vb.peripheralLowBatteryAlertEnabled": false,
             "vb.peripheralLowBatteryThreshold": 20,
-            "vb.usbIosDeviceCheckEnabled": true
+            "vb.usbIosDeviceCheckEnabled": true,
+            "vb.capacityUnit": CapacityUnit.mah.rawValue,
+            "vb.overviewCardOrder": OverviewCardID.defaultOrder,
+            "vb.hiddenOverviewCards": [String]()
         ])
 
         self.liquidGlassEnabled = defaults.bool(forKey: "vb.liquidGlassEnabled")
@@ -731,5 +903,8 @@ final class AppSettings: ObservableObject {
         self.peripheralLowBatteryThreshold = defaults.integer(forKey: "vb.peripheralLowBatteryThreshold")
         self.peripheralLowBatteryAlertEnabled = defaults.bool(forKey: "vb.peripheralLowBatteryAlertEnabled")
         self.usbIosDeviceCheckEnabled = defaults.bool(forKey: "vb.usbIosDeviceCheckEnabled")
+        self.capacityUnit = CapacityUnit(rawValue: defaults.string(forKey: "vb.capacityUnit") ?? "") ?? .mah
+        self.overviewCardOrder = defaults.stringArray(forKey: "vb.overviewCardOrder") ?? OverviewCardID.defaultOrder
+        self.hiddenOverviewCards = defaults.stringArray(forKey: "vb.hiddenOverviewCards") ?? []
     }
 }

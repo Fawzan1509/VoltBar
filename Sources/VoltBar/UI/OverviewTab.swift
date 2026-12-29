@@ -1,4 +1,5 @@
 import SwiftUI
+import VoltBarCore
 
 struct OverviewTab: View {
     @EnvironmentObject private var monitor: BatteryMonitor
@@ -7,21 +8,44 @@ struct OverviewTab: View {
     @EnvironmentObject private var sleepTracker: SleepDrainTracker
     @EnvironmentObject private var keepAwake: KeepAwakeManager
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @Namespace private var budgetNamespace
+    @Namespace private var awakeNamespace
+    @Namespace private var durationNamespace
+    @Namespace private var unplugNamespace
 
     private var snap: BatterySnapshot { monitor.snapshot }
-    private var accent: Color { VoltPalette.batteryAccent(for: snap) }
+    private var accent: Color { VoltPalette.batteryAccent(for: snap, colorScheme: colorScheme) }
+    private var captionColor: Color { VoltPalette.secondaryCaption(colorScheme: colorScheme) }
+    private var chipAnimation: Animation? {
+        reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0.04)
+    }
 
     var body: some View {
         VStack(spacing: 12) {
             heroCard
             metricsGrid
+            ForEach(settings.visibleOrderedOverviewCards) { card in
+                overviewLowerCard(card)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func overviewLowerCard(_ card: OverviewCardID) -> some View {
+        switch card {
+        case .powerBudget:
             if !snap.isPluggedIn && snap.hasBattery {
                 powerBudgetCard
             }
+        case .lastSleep:
             if let lastSleep = sleepTracker.lastSession {
                 lastSleepCard(lastSleep)
             }
+        case .unplugReminder:
             unplugTargetCard
+        case .keepAwake:
             keepAwakeCard
         }
     }
@@ -36,13 +60,13 @@ struct OverviewTab: View {
                         .trim(from: 0, to: snap.hasBattery ? CGFloat(max(0, min(100, snap.percent))) / 100.0 : 1.0)
                         .stroke(
                             AngularGradient(
-                                colors: [accent.opacity(0.75), accent],
+                                colors: [accent.opacity(0.68), accent, accent.opacity(0.88)],
                                 center: .center
                             ),
                             style: StrokeStyle(lineWidth: 9, lineCap: .round)
                         )
                         .rotationEffect(.degrees(-90))
-                        .animation(.easeOut(duration: 0.45), value: snap.percent)
+                        .animation(uiState.popoverVisible && !reduceMotion ? .easeOut(duration: 0.45) : nil, value: snap.percent)
 
                     VStack(spacing: 1) {
                         if snap.isCharging && snap.batteryPowerW > 0.15 {
@@ -57,10 +81,11 @@ struct OverviewTab: View {
                         Text(snap.hasBattery ? "\(snap.percent)" : "AC")
                             .font(.system(size: 26, weight: .bold, design: .rounded))
                             .monospacedDigit()
+                            .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
                         if snap.hasBattery {
                             Text("%")
                                 .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(captionColor)
                         }
                     }
                 }
@@ -74,30 +99,28 @@ struct OverviewTab: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(est)
                                 .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(captionColor)
                                 .monospacedDigit()
+                                .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
                             if settings.showClockTimeEstimate,
                                let clk = snap.projectedClockLabel(mode: settings.timeEstimateMode) {
                                 Text(clk)
                                     .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(captionColor.opacity(0.88))
                                     .monospacedDigit()
                             }
                         }
                     } else if snap.isPluggedIn && snap.isFullyCharged {
                         Text("Running on adapter")
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(captionColor)
                     }
 
-                    HStack(spacing: 6) {
-                        let power = snap.smcSystemPowerW ?? abs(snap.batteryPowerW)
-                        pillStat(
-                            icon: snap.isCharging ? "bolt.fill" : "waveform.path.ecg",
-                            text: String(format: "%.1f W", power),
-                            color: snap.isCharging ? .green : .secondary
-                        )
-                        if snap.isPowerDeficit {
+                    HStack(spacing: 5) {
+                        heroWattagePill
+                        if let phase = snap.chargePhase, phase != .deficit {
+                            phasePill(phase)
+                        } else if snap.isPowerDeficit {
                             pillStat(icon: "exclamationmark.triangle.fill", text: "Power Deficit", color: .orange)
                         } else if snap.isLowPowerMode {
                             pillStat(icon: "leaf.fill", text: "Low Power", color: .orange)
@@ -110,13 +133,96 @@ struct OverviewTab: View {
         }
     }
 
+    private var heroWattagePill: some View {
+        let battW = snap.batteryPowerW
+        let displayW: Double = {
+            if !snap.isPluggedIn {
+                return battW < -0.15 ? battW : -(snap.smcSystemPowerW ?? 0.0)
+            }
+            return abs(battW) >= 0.15 ? battW : (snap.smcSystemPowerW ?? 0.0)
+        }()
+        let text: String = {
+            if abs(displayW) < 0.15 { return "0.0 W" }
+            if !snap.isPluggedIn { return String(format: "−%.1f W", abs(displayW)) }
+            if battW > 0.15 { return String(format: "+%.1f W", battW) }
+            if battW < -0.15 { return String(format: "−%.1f W", abs(battW)) }
+            return String(format: "%.1f W", displayW)
+        }()
+        let color: Color = {
+            if snap.isCharging && battW > 0.15 { return .green }
+            if snap.isPluggedIn && battW < -0.15 { return .orange }
+            if snap.isOnHold { return VoltPalette.onHoldAmber }
+            return .secondary
+        }()
+        let hovered = uiState.hoveredControl == "hero.watts"
+
+        return Button {
+            Haptics.alignment()
+            uiState.historyMetric = .power
+            if let anim = chipAnimation {
+                withAnimation(anim) { settings.selectedTab = .history }
+            } else {
+                settings.selectedTab = .history
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: snap.isCharging && battW > 0.15 ? "bolt.fill" : "waveform.path.ecg")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(text)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
+            }
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .background(color.opacity(hovered ? 0.24 : 0.14), in: Capsule())
+            .overlay {
+                if hovered {
+                    Capsule().strokeBorder(color.opacity(0.45), lineWidth: 0.75)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { uiState.hoveredControl = $0 ? "hero.watts" : (uiState.hoveredControl == "hero.watts" ? nil : uiState.hoveredControl) }
+        .help("View Power (W) history")
+    }
+
+    private func phasePill(_ phase: ChargePhase) -> some View {
+        let color: Color = {
+            switch phase {
+            case .fastCharge: return .green
+            case .charging: return .green
+            case .tapering: return VoltPalette.fullTeal
+            case .trickle: return .secondary
+            case .onHold: return VoltPalette.onHoldAmber
+            case .full: return VoltPalette.fullTeal
+            case .deficit: return .orange
+            }
+        }()
+        let icon: String = {
+            switch phase {
+            case .fastCharge: return "bolt.fill"
+            case .charging: return "bolt"
+            case .tapering: return "chart.line.downtrend.xyaxis"
+            case .trickle: return "drop.fill"
+            case .onHold: return "pause.fill"
+            case .full: return "checkmark.circle.fill"
+            case .deficit: return "exclamationmark.triangle.fill"
+            }
+        }()
+        return pillStat(icon: icon, text: phase.rawValue, color: color)
+    }
+
     private func pillStat(icon: String, text: String, color: Color) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon)
-                .font(.system(size: 9.5, weight: .semibold))
+                .font(.system(size: 9.0, weight: .semibold))
             Text(text)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
+                .lineLimit(1)
         }
         .foregroundStyle(color)
         .padding(.horizontal, 7)
@@ -125,70 +231,159 @@ struct OverviewTab: View {
     }
 
     private var metricsGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-            metricTile(
+        let voltage = snap.effectiveVoltageV > 5.0 ? snap.effectiveVoltageV : 11.4
+        let capacityValue: String = {
+            guard snap.currentChargemAh > 0 else { return "—" }
+            if settings.capacityUnit == .wh {
+                return String(format: "%.1f", (Double(snap.currentChargemAh) * voltage) / 1000.0)
+            }
+            return snap.currentChargemAh.formatted()
+        }()
+        let capacityDetail: String = {
+            guard snap.rawMaxCapacitymAh > 0 else { return settings.capacityUnit.title }
+            if settings.capacityUnit == .wh {
+                let maxWh = (Double(snap.rawMaxCapacitymAh) * voltage) / 1000.0
+                return String(format: "of %.1f Wh", maxWh)
+            }
+            return "of \(snap.rawMaxCapacitymAh.formatted()) mAh"
+        }()
+
+        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+            clickableMetricTile(
+                id: "tile.health",
                 title: "Health",
                 icon: "heart.fill",
                 iconColor: snap.headlineHealthPercent.map(VoltPalette.healthColor) ?? .secondary,
                 value: snap.headlineHealthPercent.map { "\($0)%" } ?? "—",
-                detail: snap.appleHealthPercent != nil ? "macOS reported" : "Raw estimate"
-            )
-            metricTile(
+                detail: snap.appleHealthPercent != nil ? "macOS reported" : "Raw estimate",
+                helpText: "Open Battery Wear in Power"
+            ) {
+                Haptics.alignment()
+                if let anim = chipAnimation {
+                    withAnimation(anim) { settings.selectedTab = .power }
+                } else {
+                    settings.selectedTab = .power
+                }
+                uiState.scrollToBatteryWear = true
+            }
+
+            clickableMetricTile(
+                id: "tile.cycles",
                 title: "Cycles",
                 icon: "arrow.triangle.2.circlepath",
                 iconColor: .blue,
-                value: "\(snap.cycleCount)",
-                detail: "of \(snap.designCycleCount) rated"
-            )
-            metricTile(
+                value: snap.cycleCount.formatted(),
+                detail: "of \(snap.designCycleCount.formatted()) rated",
+                helpText: "Open Battery Wear in Power"
+            ) {
+                Haptics.alignment()
+                if let anim = chipAnimation {
+                    withAnimation(anim) { settings.selectedTab = .power }
+                } else {
+                    settings.selectedTab = .power
+                }
+                uiState.scrollToBatteryWear = true
+            }
+
+            clickableMetricTile(
+                id: "tile.temp",
                 title: "Temperature",
                 icon: "thermometer.medium",
-                iconColor: snap.effectiveTemperatureC.map(VoltPalette.temperatureColor) ?? .secondary,
+                iconColor: snap.effectiveTemperatureC.map(VoltPalette.temperatureColor) ?? VoltPalette.coolCyan,
                 value: snap.effectiveTemperatureC.map { settings.tempUnit.format($0) } ?? "—",
-                detail: snap.smcTemperatureC != nil ? "SMC thermistors" : "Battery gauge"
-            )
-            metricTile(
+                detail: snap.smcTemperatureC != nil ? "SMC thermistors" : "Battery gauge",
+                helpText: "View Temperature history"
+            ) {
+                Haptics.alignment()
+                uiState.historyMetric = .temp
+                if let anim = chipAnimation {
+                    withAnimation(anim) { settings.selectedTab = .history }
+                } else {
+                    settings.selectedTab = .history
+                }
+            }
+
+            clickableMetricTile(
+                id: "tile.capacity",
                 title: "Capacity",
                 icon: "battery.75percent",
                 iconColor: .teal,
-                value: snap.currentChargemAh > 0 ? "\(snap.currentChargemAh)" : "—",
-                detail: snap.rawMaxCapacitymAh > 0 ? "of \(snap.rawMaxCapacitymAh) mAh" : "mAh"
-            )
+                value: capacityValue,
+                detail: capacityDetail,
+                helpText: "Click to toggle mAh / Wh"
+            ) {
+                Haptics.alignment()
+                settings.capacityUnit = settings.capacityUnit.toggled
+            }
         }
     }
 
-    private func metricTile(title: String, icon: String, iconColor: Color, value: String, detail: String) -> some View {
-        VoltCard(cornerRadius: 13, padding: 11) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
-                    Image(systemName: icon)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(iconColor)
-                    Text(title)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+    private func clickableMetricTile(
+        id: String,
+        title: String,
+        icon: String,
+        iconColor: Color,
+        value: String,
+        detail: String,
+        helpText: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let hovered = uiState.hoveredControl == id
+        return Button(action: action) {
+            VoltCard(cornerRadius: 13, padding: 11) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Image(systemName: icon)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(iconColor)
+                        Text(title)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(captionColor)
+                        Spacer(minLength: 0)
+                        if hovered {
+                            Image(systemName: id == "tile.capacity" ? "arrow.left.arrow.right" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(captionColor.opacity(0.75))
+                        }
+                    }
+                    Text(value)
+                        .font(.system(size: 19, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary)
+                        .monospacedDigit()
+                        .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
+                    Text(detail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(captionColor.opacity(0.9))
+                        .monospacedDigit()
                 }
-                Text(value)
-                    .font(.system(size: 19, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                Text(detail)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                    .monospacedDigit()
             }
+            .overlay {
+                if hovered {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.25 : 0.65), lineWidth: 1)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         }
+        .buttonStyle(.plain)
+        .onHover { uiState.hoveredControl = $0 ? id : (uiState.hoveredControl == id ? nil : uiState.hoveredControl) }
+        .help(helpText)
     }
 
     private var powerBudgetCard: some View {
         let remainingWh = (Double(snap.currentChargemAh) * snap.effectiveVoltageV) / 1000.0
         let targetW = uiState.powerBudgetHours > 0 ? remainingWh / Double(uiState.powerBudgetHours) : 0
-        let currentW = max(0.0, snap.smcSystemPowerW ?? abs(snap.batteryPowerW))
-        let onTrack = currentW <= targetW
+        let currentDrawW = snap.powerBudgetCurrentDrawW
+        let isMeasuring = currentDrawW < 0.2
+        let onTrack = !isMeasuring && currentDrawW <= targetW
+        let badgeText = isMeasuring ? "Measuring…" : (onTrack ? "On Track" : "Over Budget")
+        let badgeColor: Color = isMeasuring ? .secondary : (onTrack ? .green : VoltPalette.onHoldAmber)
 
         return VoltCard(cornerRadius: 13, padding: 11) {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    Haptics.alignment()
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.85)) {
                         uiState.powerBudgetExpanded.toggle()
                     }
                 } label: {
@@ -196,18 +391,18 @@ struct OverviewTab: View {
                     HStack(spacing: 6) {
                         Image(systemName: uiState.powerBudgetExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(captionColor)
                             .frame(width: 12)
                         Label("Power Budget", systemImage: "gauge.with.dots.needle.33percent")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.primary)
                         Spacer()
-                        Text(onTrack ? "On Track" : "Over Budget")
+                        Text(badgeText)
                             .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(onTrack ? Color.green : Color.orange)
-                            .padding(.horizontal, 6)
+                            .foregroundStyle(badgeColor)
+                            .padding(.horizontal, 7)
                             .padding(.vertical, 2.5)
-                            .background((onTrack ? Color.green : Color.orange).opacity(0.14), in: Capsule())
+                            .background(badgeColor.opacity(0.14), in: Capsule())
                     }
                     .padding(.vertical, 2)
                     .background(hovered ? Color.primary.opacity(0.04) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -223,18 +418,36 @@ struct OverviewTab: View {
                             let key = "budget.\(hrs)"
                             let hovered = uiState.hoveredControl == key
                             Button {
-                                uiState.powerBudgetHours = hrs
+                                guard uiState.powerBudgetHours != hrs else { return }
+                                Haptics.alignment()
+                                if let anim = chipAnimation {
+                                    withAnimation(anim) { uiState.powerBudgetHours = hrs }
+                                } else {
+                                    uiState.powerBudgetHours = hrs
+                                }
                             } label: {
                                 Text("\(hrs)h")
                                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 5)
-                                    .foregroundStyle(selected ? .white : .primary)
-                                    .background(
-                                        selected ? Color.accentColor : Color.primary.opacity(hovered ? 0.12 : 0.06),
-                                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    )
+                                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                                    .background {
+                                        if selected {
+                                            let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            if reduceMotion {
+                                                shape.fill(VoltPalette.selectedChipFill(colorScheme: colorScheme))
+                                                    .overlay(shape.strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1))
+                                            } else {
+                                                shape.fill(VoltPalette.selectedChipFill(colorScheme: colorScheme))
+                                                    .overlay(shape.strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1))
+                                                    .matchedGeometryEffect(id: "budgetChip", in: budgetNamespace)
+                                            }
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(Color.primary.opacity(hovered ? 0.12 : 0.06))
+                                        }
+                                    }
                                     .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                             }
                             .buttonStyle(.plain)
@@ -242,10 +455,15 @@ struct OverviewTab: View {
                         }
                     }
 
-                    Text(String(format: "Target ≤ %.1fW · Now %.1fW (%.1f Wh left)", targetW, currentW, remainingWh))
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                    Text(
+                        isMeasuring
+                            ? String(format: "Target ≤ %.1fW · Measuring draw (%.1f Wh left)", targetW, remainingWh)
+                            : String(format: "Target ≤ %.1fW · Now %.1fW (%.1f Wh left)", targetW, currentDrawW, remainingWh)
+                    )
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(captionColor)
+                    .monospacedDigit()
+                    .padding(.top, 1)
                 }
             }
         }
@@ -265,9 +483,9 @@ struct OverviewTab: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Last Sleep · \(session.formattedDuration)")
                             .font(.system(size: 11.5, weight: .semibold))
-                        Text(String(format: "−%d mAh · %.1f%%/hr", session.mAhLost, session.drainRatePerHour))
+                        Text(String(format: "−%@ mAh · %.1f%%/hr", session.mAhLost.formatted(), session.drainRatePerHour))
                             .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(captionColor)
                             .monospacedDigit()
                     }
                     Spacer()
@@ -280,7 +498,8 @@ struct OverviewTab: View {
                 if let summary = session.wakeSummaryText {
                     Button {
                         guard hasReasons else { return }
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        Haptics.alignment()
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.85)) {
                             uiState.sleepReasonsExpanded.toggle()
                         }
                     } label: {
@@ -289,12 +508,12 @@ struct OverviewTab: View {
                             if hasReasons {
                                 Image(systemName: uiState.sleepReasonsExpanded ? "chevron.down" : "chevron.right")
                                     .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(captionColor)
                                     .frame(width: 10)
                             }
                             Text(summary)
                                 .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(captionColor)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
                         }
@@ -315,7 +534,7 @@ struct OverviewTab: View {
                                         .frame(width: 4, height: 4)
                                     Text(r)
                                         .font(.system(size: 9.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(captionColor)
                                 }
                                 .padding(.leading, 18)
                             }
@@ -346,20 +565,36 @@ struct OverviewTab: View {
                             let key = "unplug.\(level)"
                             let hovered = uiState.hoveredControl == key
                             Button {
-                                settings.unplugTargetPercent = level
+                                guard settings.unplugTargetPercent != level else { return }
+                                Haptics.alignment()
+                                if let anim = chipAnimation {
+                                    withAnimation(anim) { settings.unplugTargetPercent = level }
+                                } else {
+                                    settings.unplugTargetPercent = level
+                                }
                             } label: {
                                 Text("\(level)%")
                                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
-                                    .foregroundStyle(selected ? .white : .primary)
-                                    .background(
-                                        selected
-                                            ? Color.accentColor
-                                            : Color.primary.opacity(hovered ? 0.12 : 0.06),
-                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    )
+                                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                                    .background {
+                                        if selected {
+                                            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            if reduceMotion {
+                                                shape.fill(VoltPalette.selectedChipFill(colorScheme: colorScheme))
+                                                    .overlay(shape.strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1))
+                                            } else {
+                                                shape.fill(VoltPalette.selectedChipFill(colorScheme: colorScheme))
+                                                    .overlay(shape.strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1))
+                                                    .matchedGeometryEffect(id: "unplugChip", in: unplugNamespace)
+                                            }
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(Color.primary.opacity(hovered ? 0.12 : 0.06))
+                                        }
+                                    }
                                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                             .buttonStyle(.plain)
@@ -368,7 +603,7 @@ struct OverviewTab: View {
                     }
                     Text("Notifies when plugged in above target. Uses public APIs only.")
                         .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(captionColor)
                 }
             }
         }
@@ -381,27 +616,37 @@ struct OverviewTab: View {
                     Label("Keep Awake", systemImage: keepAwake.mode == .off ? "moon.zzz" : keepAwake.mode.systemImage)
                         .font(.system(size: 12, weight: .semibold))
                     Spacer()
-                    // Custom full-hit-area segmented pills for reliable click targeting
                     HStack(spacing: 2) {
                         ForEach(AwakeMode.allCases) { m in
                             let selected = keepAwake.mode == m
                             let key = "awake.\(m.rawValue)"
                             let hovered = uiState.hoveredControl == key
                             Button {
-                                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                                guard keepAwake.mode != m else { return }
+                                Haptics.alignment()
+                                if let anim = chipAnimation {
+                                    withAnimation(anim) { keepAwake.setMode(m) }
+                                } else {
                                     keepAwake.setMode(m)
                                 }
                             } label: {
                                 Text(m.title)
                                     .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+                                    .foregroundStyle(selected ? Color.primary : captionColor)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 5)
                                     .background {
                                         if selected {
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white)
-                                                .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.08), radius: 2, y: 1)
+                                            let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            let fill = colorScheme == .dark ? Color.white.opacity(0.18) : Color.white
+                                            if reduceMotion {
+                                                shape.fill(fill)
+                                                    .overlay(shape.strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.24 : 0.7), lineWidth: 0.75))
+                                            } else {
+                                                shape.fill(fill)
+                                                    .overlay(shape.strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.24 : 0.7), lineWidth: 0.75))
+                                                    .matchedGeometryEffect(id: "awakeSeg", in: awakeNamespace)
+                                            }
                                         } else if hovered {
                                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                                 .fill(Color.primary.opacity(0.06))
@@ -422,24 +667,42 @@ struct OverviewTab: View {
                     HStack(spacing: 6) {
                         Text("Timer")
                             .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(captionColor)
                         ForEach(AwakeDuration.allCases) { d in
                             let selected = keepAwake.duration == d
                             let key = "dur.\(d.rawValue)"
                             let hovered = uiState.hoveredControl == key
                             Button {
-                                keepAwake.setDuration(d)
+                                guard keepAwake.duration != d else { return }
+                                Haptics.alignment()
+                                if let anim = chipAnimation {
+                                    withAnimation(anim) { keepAwake.setDuration(d) }
+                                } else {
+                                    keepAwake.setDuration(d)
+                                }
                             } label: {
                                 Text(d.title)
                                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 4)
-                                    .foregroundStyle(selected ? .white : .primary)
-                                    .background(
-                                        selected ? Color.orange : Color.primary.opacity(hovered ? 0.12 : 0.06),
-                                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    )
+                                    .foregroundStyle(selected ? VoltPalette.onHoldAmber : Color.primary)
+                                    .background {
+                                        if selected {
+                                            let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            if reduceMotion {
+                                                shape.fill(VoltPalette.onHoldAmber.opacity(colorScheme == .dark ? 0.22 : 0.16))
+                                                    .overlay(shape.strokeBorder(VoltPalette.onHoldAmber.opacity(0.45), lineWidth: 1))
+                                            } else {
+                                                shape.fill(VoltPalette.onHoldAmber.opacity(colorScheme == .dark ? 0.22 : 0.16))
+                                                    .overlay(shape.strokeBorder(VoltPalette.onHoldAmber.opacity(0.45), lineWidth: 1))
+                                                    .matchedGeometryEffect(id: "awakeDur", in: durationNamespace)
+                                            }
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(Color.primary.opacity(hovered ? 0.12 : 0.06))
+                                        }
+                                    }
                                     .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                             }
                             .buttonStyle(.plain)
@@ -450,9 +713,9 @@ struct OverviewTab: View {
 
                 Divider().opacity(0.35)
 
-                // Collapsible Active Sleep Blockers
                 Button {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    Haptics.alignment()
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.85)) {
                         uiState.sleepBlockersExpanded.toggle()
                     }
                     if uiState.sleepBlockersExpanded {
@@ -463,18 +726,18 @@ struct OverviewTab: View {
                     HStack(spacing: 6) {
                         Image(systemName: uiState.sleepBlockersExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(captionColor)
                             .frame(width: 12)
                         Text("Active Sleep Blockers")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(hovered ? Color.primary : Color.secondary)
+                            .foregroundStyle(hovered ? Color.primary : captionColor)
                         Spacer()
                         if keepAwake.isLoadingBlockers {
                             ProgressView().controlSize(.mini)
                         } else if uiState.sleepBlockersExpanded {
                             Text("\(keepAwake.sleepBlockers.count)")
                                 .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(captionColor)
                                 .monospacedDigit()
                         }
                     }
@@ -490,7 +753,7 @@ struct OverviewTab: View {
                     if keepAwake.sleepBlockers.isEmpty && !keepAwake.isLoadingBlockers {
                         Text("No other apps are preventing sleep.")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(captionColor.opacity(0.85))
                             .padding(.leading, 18)
                     } else {
                         VStack(alignment: .leading, spacing: 5) {
@@ -505,7 +768,7 @@ struct OverviewTab: View {
                                     Spacer()
                                     Text(blocker.assertion)
                                         .font(.system(size: 9.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(captionColor)
                                 }
                                 .padding(.leading, 16)
                             }

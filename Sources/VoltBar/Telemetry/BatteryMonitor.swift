@@ -136,7 +136,16 @@ final class BatteryMonitor: ObservableObject {
         s.smcSystemPowerW = r.smcSystemPowerW
         s.smcTemperatureC = r.smcTemperatureC
         s.fanRPMs = r.fanRPMs
-        s.adapter = r.adapter.map { PowerAdapterInfo(watts: $0.watts, name: $0.name, voltageV: $0.voltageV, amperageA: $0.amperageA) }
+        s.adapter = r.adapter.map {
+            PowerAdapterInfo(
+                watts: $0.watts,
+                name: $0.name,
+                voltageV: $0.voltageV,
+                amperageA: $0.amperageA,
+                manufacturer: $0.manufacturer,
+                modelID: $0.modelID
+            )
+        }
         s.powerTelemetry = r.powerTelemetry
         s.cellVoltages = r.cellVoltages
         s.lifetimeStats = r.lifetimeStats
@@ -163,6 +172,7 @@ final class BatteryMonitor: ObservableObject {
                 ewmaDischargeW = dischargeW
             }
         }
+        snap.ewmaDischargeW = ewmaDischargeW
 
         // Fall back to macOS native estimate during the first 2 minutes after unplugging
         let elapsed = snap.timestamp.timeIntervalSince(unpluggedSince ?? snap.timestamp)
