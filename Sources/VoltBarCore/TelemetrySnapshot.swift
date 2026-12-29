@@ -1,8 +1,8 @@
 import Foundation
 
 public enum VoltBarVersion {
-    public static let marketing = "1.7.0"
-    public static let build = "10"
+    public static let marketing = "1.9.0"
+    public static let build = "12"
 }
 
 public enum CellBalanceStatus: String, Codable, Equatable {
@@ -151,6 +151,7 @@ public struct CoreBatteryReading {
     public var isPluggedIn: Bool = false
     public var isFullyCharged: Bool = false
     public var isLowPowerMode: Bool = false
+    public var isClamshellClosed: Bool = false
     public var thermalState: ProcessInfo.ThermalState = .nominal
     public var timeToEmptyMinutes: Int?
     public var timeToFullMinutes: Int?

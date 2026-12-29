@@ -293,6 +293,7 @@ struct OverviewTab: View {
                     .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
             }
             .foregroundStyle(color)
+            .frame(minWidth: 62, alignment: .center)
             .padding(.horizontal, 7)
             .padding(.vertical, 3.5)
             .background(color.opacity(hovered ? 0.24 : 0.14), in: Capsule())

@@ -173,9 +173,11 @@ struct VoltCard<Content: View>: View {
 
         let strokeWidth: CGFloat = accessibility.increaseContrast ? 1.0 : 0.85
 
-        content()
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 0) {
+            content()
+        }
+        .padding(padding)
+        .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 ZStack {
                     RoundedRectangle(cornerRadius: resolvedRadius, style: .continuous)
@@ -214,6 +216,7 @@ struct VoltCard<Content: View>: View {
 }
 
 /// Outer popover shell surface: hosts the single `NSGlassEffectView` pass (falling back to opaque windowBackgroundColor when Reduce Transparency is on).
+/// Keeps a stable view identity across Glass/Solid toggles using `.glassEffect(.identity)` on macOS 26+.
 struct PanelShellBackground: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var accessibility: AccessibilityMonitor
@@ -223,38 +226,50 @@ struct PanelShellBackground: View {
     var body: some View {
         let radius = VoltBarMetrics.panelRadius
         let useGlass = settings.liquidGlassEnabled && !accessibility.reduceTransparency
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let resolvedTint: NSColor? = (useGlass && settings.dynamicGlassTint)
             ? VoltPalette.subtleGlassTint(accentTint, colorScheme: colorScheme)
             : nil
+        let overlayFill: Color = {
+            if useGlass {
+                return colorScheme == .dark
+                    ? Color.black.opacity(settings.liquidGlassVariant == .clear ? 0.14 : 0.24)
+                    : Color.white.opacity(settings.liquidGlassVariant == .clear ? 0.12 : 0.26)
+            }
+            if accessibility.reduceTransparency {
+                return Color(nsColor: .windowBackgroundColor)
+            }
+            return colorScheme == .dark
+                ? Color(nsColor: NSColor(calibratedWhite: 0.12, alpha: 1.0))
+                : Color(nsColor: NSColor(calibratedWhite: 0.97, alpha: 1.0))
+        }()
 
         ZStack {
-            if useGlass {
+            if #available(macOS 26.0, *) {
+                shape
+                    .fill(overlayFill)
+                    .glassEffect(
+                        useGlass
+                            ? (settings.liquidGlassVariant == .clear ? .clear : .regular)
+                            : .identity,
+                        in: shape
+                    )
+                if let resolvedTint {
+                    shape.fill(Color(nsColor: resolvedTint))
+                }
+            } else {
                 NativeGlassBackground(
                     cornerRadius: radius,
                     variant: settings.liquidGlassVariant,
                     nsTintColor: resolvedTint,
                     interactive: false
                 )
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(
-                        colorScheme == .dark
-                            ? Color.black.opacity(settings.liquidGlassVariant == .clear ? 0.14 : 0.24)
-                            : Color.white.opacity(settings.liquidGlassVariant == .clear ? 0.12 : 0.26)
-                    )
-            } else if accessibility.reduceTransparency {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(Color(nsColor: .windowBackgroundColor))
-            } else {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(
-                        colorScheme == .dark
-                            ? Color(nsColor: NSColor(calibratedWhite: 0.12, alpha: 1.0))
-                            : Color(nsColor: NSColor(calibratedWhite: 0.97, alpha: 1.0))
-                    )
+                .opacity(useGlass ? 1 : 0)
+                shape.fill(overlayFill)
             }
         }
         .overlay {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
+            shape
                 .strokeBorder(
                     accessibility.increaseContrast
                         ? LinearGradient(
@@ -280,7 +295,7 @@ struct PanelShellBackground: View {
                     lineWidth: 1.0
                 )
         }
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .clipShape(shape)
     }
 }
 
@@ -296,21 +311,49 @@ struct SectionLabel: View {
     }
 }
 
-/// Subtle ~14 pt bottom scroll fade so lower cards soften smoothly above the footer.
+/// Native soft scroll edge feathering on macOS 26+, lightweight gradient mask fallback on macOS 14–25.
 struct BottomScrollFadeMask: ViewModifier {
     var fadeHeight: CGFloat = 14
 
     func body(content: Content) -> some View {
-        content.mask(
-            VStack(spacing: 0) {
-                Rectangle().fill(Color.black)
-                LinearGradient(
-                    colors: [Color.black, Color.black.opacity(0.0)],
-                    startPoint: .top,
-                    endPoint: .bottom
+        if #available(macOS 26.0, *) {
+            content.scrollEdgeEffectStyle(.soft, for: .vertical)
+        } else {
+            content.mask(
+                VStack(spacing: 0) {
+                    Rectangle().fill(Color.black)
+                    LinearGradient(
+                        colors: [Color.black, Color.black.opacity(0.0)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: fadeHeight)
+                }
+            )
+        }
+    }
+}
+
+/// Borderless translucent row highlight for hover states (no extra strokes or nested glass).
+struct BorderlessHoverRow: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    var isHovered: Bool
+    var cornerRadius: CGFloat = VoltBarMetrics.innerRadius
+
+    func body(content: Content) -> some View {
+        content.background(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(
+                    isHovered
+                        ? Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.05)
+                        : Color.clear
                 )
-                .frame(height: fadeHeight)
-            }
         )
+    }
+}
+
+extension View {
+    func hoverRowHighlight(_ isHovered: Bool, cornerRadius: CGFloat = VoltBarMetrics.innerRadius) -> some View {
+        modifier(BorderlessHoverRow(isHovered: isHovered, cornerRadius: cornerRadius))
     }
 }

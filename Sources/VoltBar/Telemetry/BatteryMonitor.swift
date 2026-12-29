@@ -16,8 +16,9 @@ final class BatteryMonitor: ObservableObject {
     private var psRunLoopSource: CFRunLoopSource?
     private let onUpdateCallback: (BatterySnapshot) -> Void
 
-    // EWMA discharge tracking
+    // EWMA discharge & charge tracking
     private var ewmaDischargeW: Double?
+    private var ewmaChargeW: Double?
     private var unpluggedSince: Date?
     private let ewmaAlpha: Double = 0.15
 
@@ -42,6 +43,13 @@ final class BatteryMonitor: ObservableObject {
         refresh()
         startPowerSourceListener()
         updatePollingSchedule()
+    }
+
+    /// Preview-only initializer for deterministic screenshot rendering (no timers, no IOKit, no UserDefaults writes).
+    init(previewSnapshot: BatterySnapshot, lastChargeSession: ChargeSession? = nil) {
+        self.onUpdateCallback = { _ in }
+        self.snapshot = previewSnapshot
+        self.lastChargeSession = lastChargeSession
     }
 
     deinit {
@@ -116,6 +124,7 @@ final class BatteryMonitor: ObservableObject {
         s.isPluggedIn = r.isPluggedIn
         s.isFullyCharged = r.isFullyCharged
         s.isLowPowerMode = r.isLowPowerMode
+        s.isClamshellClosed = r.isClamshellClosed
         s.thermalState = r.thermalState
         s.timeToEmptyMinutes = r.timeToEmptyMinutes
         s.timeToFullMinutes = r.timeToFullMinutes
@@ -153,6 +162,18 @@ final class BatteryMonitor: ObservableObject {
     }
 
     private func updateEWMA(for snap: inout BatterySnapshot) {
+        if snap.hasBattery && snap.isPluggedIn && snap.isCharging && snap.batteryPowerW > 0.5 && snap.batteryPowerW < 200.0 {
+            if let prev = ewmaChargeW {
+                ewmaChargeW = ewmaAlpha * snap.batteryPowerW + (1.0 - ewmaAlpha) * prev
+            } else {
+                ewmaChargeW = snap.batteryPowerW
+            }
+            snap.ewmaChargeW = ewmaChargeW
+        } else {
+            ewmaChargeW = nil
+            snap.ewmaChargeW = nil
+        }
+
         guard snap.hasBattery, !snap.isPluggedIn else {
             ewmaDischargeW = nil
             unpluggedSince = nil

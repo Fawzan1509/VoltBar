@@ -5,6 +5,7 @@ import VoltBarCore
 
 struct PowerTab: View {
     @EnvironmentObject private var monitor: BatteryMonitor
+    @EnvironmentObject private var history: HistoryStore
     @EnvironmentObject private var healthLog: HealthLogStore
     @EnvironmentObject private var adapterProfiles: AdapterProfileStore
     @EnvironmentObject private var hardwareContext: HardwareContextMonitor
@@ -69,7 +70,31 @@ struct PowerTab: View {
                 .padding(.horizontal, 4)
             }
 
-            SectionLabel(text: "Top Energy Consumers")
+            HStack {
+                SectionLabel(text: "Top Energy Consumers")
+                Spacer()
+                Button {
+                    let url = URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")
+                    NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+                } label: {
+                    let hovered = uiState.hoveredControl == "pwr.actmon"
+                    HStack(spacing: 4) {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text("Activity Monitor")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .foregroundStyle(hovered ? Color.primary : Color.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .hoverRowHighlight(hovered, cornerRadius: 6)
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { uiState.hoveredControl = $0 ? "pwr.actmon" : (uiState.hoveredControl == "pwr.actmon" ? nil : uiState.hoveredControl) }
+                .help("Open macOS Activity Monitor")
+                .accessibilityLabel("Open Activity Monitor")
+            }
             topEnergyCard
 
             SectionLabel(text: "Live Power & Thermals")
@@ -204,6 +229,11 @@ struct PowerTab: View {
                     statRow("Nominal Capacity", snap.nominalCapacitymAh > 0 ? "\(snap.nominalCapacitymAh.formatted()) mAh" : "—")
                     Divider().opacity(0.4)
                     statRow("Cycle Count", "\(snap.cycleCount.formatted()) / \(snap.designCycleCount.formatted())")
+                    cycleRatingBar
+                    Divider().opacity(0.4)
+                    careScoreRow
+                    Divider().opacity(0.4)
+                    serviceHorizonRow
                     Divider().opacity(0.4)
                     calibrationRow
 
@@ -237,6 +267,100 @@ struct PowerTab: View {
                         lifetimeStatsSection(lifetime)
                     }
                 }
+            }
+        }
+        .onAppear {
+            history.computeCareScoreIfNeeded()
+        }
+    }
+
+    private var cycleRatingBar: some View {
+        let rated = max(1, snap.designCycleCount)
+        let frac = min(1.0, Double(snap.cycleCount) / Double(rated))
+        let barColor: Color = frac >= 0.9 ? VoltPalette.coralRed : (frac >= 0.7 ? VoltPalette.onHoldAmber : .blue)
+        return GeometryReader { geo in
+            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                .fill(barColor.opacity(0.8))
+                .frame(width: max(4, geo.size.width * CGFloat(frac)))
+        }
+        .frame(height: 5)
+        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 2.5, style: .continuous))
+    }
+
+    private var careScoreRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let score = history.careScore {
+                let badgeColor: Color = score.score >= 85 ? .green : (score.score >= 65 ? VoltPalette.onHoldAmber : VoltPalette.coralRed)
+                HStack {
+                    Text("7-Day Care Score")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(score.score)/100")
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(badgeColor)
+                        .monospacedDigit()
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(badgeColor.opacity(0.15), in: Capsule())
+                }
+                Text("\(score.deepDrops) deep \(score.deepDrops == 1 ? "drop" : "drops") · \(score.heatMinutes)m warm · \(String(format: "%.1fh", score.floatHours)) at 100%")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(VoltPalette.secondaryCaption(colorScheme: colorScheme))
+                    .monospacedDigit()
+            } else {
+                HStack {
+                    Text("7-Day Care Score")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("Collecting 7-day baseline…")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+
+    private var serviceHorizonRow: some View {
+        let forecast = healthLog.serviceHorizonForecast
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text("80% Service Horizon")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                switch forecast.status {
+                case .insufficientData:
+                    Text("Needs 30d log")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                case .stable:
+                    Text("Stable")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.green)
+                case .projected(let date, let months, _):
+                    Text(months == 0 ? "At threshold" : "~\(date.formatted(.dateTime.month(.abbreviated).year()))")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(months < 12 ? VoltPalette.onHoldAmber : .primary)
+                        .monospacedDigit()
+                }
+            }
+            switch forecast.status {
+            case .stable:
+                Text("Stable — minimal wear detected")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.tertiary)
+            case .projected(_, let months, let cycles):
+                if months > 0 {
+                    let cycPart = cycles.map { " · ~\($0.formatted()) cycles left" } ?? ""
+                    Text("~\(months) mo remaining\(cycPart) (linear trend)")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(VoltPalette.secondaryCaption(colorScheme: colorScheme))
+                        .monospacedDigit()
+                }
+            case .insufficientData:
+                EmptyView()
             }
         }
     }
@@ -409,8 +533,10 @@ struct PowerTab: View {
                 }
             } else {
                 let maxCPU = max(10.0, processEnergy.topConsumers.first?.cpuPercent ?? 10.0)
-                VStack(spacing: 8) {
+                VStack(spacing: 4) {
                     ForEach(processEnergy.topConsumers) { app in
+                        let rowKey = "proc.\(app.pid)"
+                        let hovered = uiState.hoveredControl == rowKey
                         HStack(spacing: 8) {
                             if let icon = app.icon {
                                 Image(nsImage: icon)
@@ -427,20 +553,44 @@ struct PowerTab: View {
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                            GeometryReader { geo in
-                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                    .fill(Color.orange.opacity(0.75))
-                                    .frame(width: max(4, geo.size.width * CGFloat(min(1.0, app.cpuPercent / maxCPU))))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            if hovered && app.isGUIApp {
+                                Button {
+                                    Haptics.alignment()
+                                    if let running = NSRunningApplication(processIdentifier: app.pid),
+                                       running.bundleIdentifier != Bundle.main.bundleIdentifier {
+                                        running.terminate()
+                                    }
+                                } label: {
+                                    Text("Quit")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(.red)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.red.opacity(0.14), in: Capsule())
+                                        .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Politely quit \(app.name)")
+                            } else {
+                                GeometryReader { geo in
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                        .fill(Color.orange.opacity(0.75))
+                                        .frame(width: max(4, geo.size.width * CGFloat(min(1.0, app.cpuPercent / maxCPU))))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .frame(width: 52, height: 6)
+                                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
                             }
-                            .frame(width: 52, height: 6)
-                            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
 
                             Text(String(format: "%.0f%%", app.cpuPercent))
                                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
                                 .frame(width: 34, alignment: .trailing)
                         }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 3)
+                        .hoverRowHighlight(hovered, cornerRadius: VoltBarMetrics.innerRadius)
+                        .onHover { uiState.hoveredControl = $0 ? rowKey : (uiState.hoveredControl == rowKey ? nil : uiState.hoveredControl) }
                     }
                 }
             }
@@ -745,6 +895,7 @@ struct PowerTab: View {
             Text(value)
                 .font(.system(size: 12, weight: .bold, design: .rounded))
                 .monospacedDigit()
+                .frame(minWidth: 52, alignment: .leading)
                 .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
         }
     }

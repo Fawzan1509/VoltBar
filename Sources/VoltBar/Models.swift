@@ -109,6 +109,20 @@ enum LiquidGlassVariant: String, CaseIterable, Identifiable {
     }
 }
 
+enum HUDStyle: String, CaseIterable, Identifiable {
+    case notch
+    case glassPill
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .notch: return "Notch Island"
+        case .glassPill: return "Glass Pill"
+        }
+    }
+}
+
 enum AppearanceMode: String, CaseIterable, Identifiable {
     case system
     case light
@@ -532,9 +546,53 @@ struct EnergyConsumer: Identifiable, Equatable {
     var name: String
     var cpuPercent: Double
     var icon: NSImage?
+    var isGUIApp: Bool = false
 
     static func == (lhs: EnergyConsumer, rhs: EnergyConsumer) -> Bool {
-        lhs.pid == rhs.pid && lhs.name == rhs.name && lhs.cpuPercent == rhs.cpuPercent
+        lhs.pid == rhs.pid && lhs.name == rhs.name && lhs.cpuPercent == rhs.cpuPercent && lhs.isGUIApp == rhs.isGUIApp
+    }
+}
+
+struct BatteryCareScore: Equatable {
+    var score: Int
+    var heatMinutes: Int
+    var deepDrops: Int
+    var floatHours: Double
+    var computedAt: Date
+
+    var badgeColorName: String {
+        if score >= 85 { return "green" }
+        if score >= 65 { return "amber" }
+        return "coral"
+    }
+}
+
+struct ServiceHorizonForecast: Equatable {
+    enum Status: Equatable {
+        case insufficientData
+        case stable
+        case projected(date: Date, remainingMonths: Int, remainingCycles: Int?)
+    }
+
+    var status: Status
+    var slopePerMonth: Double?
+}
+
+enum GlobalHotkeyOption: String, CaseIterable, Identifiable {
+    case off
+    case optionCmdV
+    case controlOptionV
+    case optionShiftV
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .optionCmdV: return "⌥⌘V"
+        case .controlOptionV: return "⌃⌥V"
+        case .optionShiftV: return "⌥⇧V"
+        }
     }
 }
 
@@ -555,11 +613,13 @@ struct BatterySnapshot: Equatable {
     var isPluggedIn: Bool = false
     var isFullyCharged: Bool = false
     var isLowPowerMode: Bool = false
+    var isClamshellClosed: Bool = false
     var thermalState: ProcessInfo.ThermalState = .nominal
     var timeToEmptyMinutes: Int?
     var timeToFullMinutes: Int?
     var smoothedTimeToEmptyMinutes: Int?
     var ewmaDischargeW: Double? = nil
+    var ewmaChargeW: Double? = nil
     var isPowerDeficit: Bool = false
     var manufactureDate: Date? = nil
 
@@ -744,9 +804,43 @@ struct BatterySnapshot: Equatable {
         return nil
     }
 
+    /// Split lithium-ion CC/CV ETA estimates while actively charging below 80%.
+    var splitChargeETAs: (to80: Int, to100: Int)? {
+        guard isPluggedIn, isCharging, batteryPowerW > 0.15, percent < 80 else { return nil }
+        let chargeW = max(batteryPowerW, ewmaChargeW ?? batteryPowerW)
+        let maxCap = rawMaxCapacitymAh > 0 ? rawMaxCapacitymAh : (nominalCapacitymAh > 0 ? nominalCapacitymAh : designCapacitymAh)
+        guard chargeW > 1.0, maxCap > 500, effectiveVoltageV > 5.0 else { return nil }
+
+        let target80mAh = Double(maxCap) * 0.80
+        let remainTo80mAh = max(0, target80mAh - Double(currentChargemAh))
+        let energyTo80Wh = remainTo80mAh * effectiveVoltageV / 1000.0
+        let minsTo80 = max(1, Int(((energyTo80Wh / chargeW) * 60.0).rounded()))
+
+        // Empirical CV taper phase (80% -> 100%) takes ~1.7× the linear rate of the final 20%
+        let tail20Wh = (Double(maxCap) * 0.20) * effectiveVoltageV / 1000.0
+        let estimatedTailMins = (tail20Wh / chargeW) * 60.0 * 1.7
+        let empiricalFull = minsTo80 + max(10, Int(estimatedTailMins.rounded()))
+
+        let minsTo100: Int
+        if let macTTF = timeToFullMinutes,
+           macTTF >= minsTo80 + 5,
+           macTTF <= minsTo80 + Int(estimatedTailMins * 2.5) + 15 {
+            minsTo100 = macTTF
+        } else {
+            minsTo100 = empiricalFull
+        }
+
+        return (to80: min(minsTo80, 12 * 60), to100: min(max(minsTo80 + 5, minsTo100), 24 * 60))
+    }
+
     func effectiveTimeEstimateText(mode: TimeEstimateMode) -> String? {
+        if let split = splitChargeETAs {
+            return "80% in \(formatDuration(split.to80)) · Full in \(formatDuration(split.to100))"
+        }
         guard let mins = effectiveTimeEstimateMinutes(mode: mode) else { return nil }
-        if isCharging { return "\(formatDuration(mins)) until full" }
+        if isCharging {
+            return percent >= 80 ? "Full in \(formatDuration(mins))" : "\(formatDuration(mins)) until full"
+        }
         return "\(formatDuration(mins)) remaining"
     }
 
@@ -854,7 +948,7 @@ final class UIState: ObservableObject {
 }
 
 final class AppSettings: ObservableObject {
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
     @Published var liquidGlassEnabled: Bool {
         didSet { defaults.set(liquidGlassEnabled, forKey: "vb.liquidGlassEnabled") }
@@ -991,6 +1085,21 @@ final class AppSettings: ObservableObject {
     @Published var hasCompletedWelcome: Bool {
         didSet { defaults.set(hasCompletedWelcome, forKey: "vb.hasCompletedWelcome") }
     }
+    @Published var hudStyle: HUDStyle {
+        didSet { defaults.set(hudStyle.rawValue, forKey: "vb.hudStyle") }
+    }
+    @Published var clamshellHeatGuardEnabled: Bool {
+        didSet { defaults.set(clamshellHeatGuardEnabled, forKey: "vb.clamshellHeatGuardEnabled") }
+    }
+    @Published var globalHotkey: GlobalHotkeyOption {
+        didSet {
+            defaults.set(globalHotkey.rawValue, forKey: "vb.globalHotkey")
+            let shouldEnable = (globalHotkey != .off)
+            if globalShortcutEnabled != shouldEnable {
+                globalShortcutEnabled = shouldEnable
+            }
+        }
+    }
     @Published var customMilestones: [CustomMilestone] {
         didSet {
             if let data = try? JSONEncoder().encode(customMilestones) {
@@ -1039,7 +1148,8 @@ final class AppSettings: ObservableObject {
     @Published var launchAtLogin: Bool = false
     @Published var loginStatusNote: String? = nil
 
-    init() {
+    init(userDefaults: UserDefaults = .standard) {
+        self.defaults = userDefaults
         defaults.register(defaults: [
             "vb.liquidGlassEnabled": true,
             "vb.liquidGlassVariant": LiquidGlassVariant.regular.rawValue,
@@ -1062,6 +1172,8 @@ final class AppSettings: ObservableObject {
             "vb.pinnedDeviceIDs": [String](),
             "vb.hiddenDeviceIDs": [String](),
             "vb.globalShortcutEnabled": false,
+            "vb.globalHotkey": GlobalHotkeyOption.off.rawValue,
+            "vb.clamshellHeatGuardEnabled": true,
             "vb.showClockTimeEstimate": true,
             "vb.floatingHudAlertsEnabled": false,
             "vb.menuBarAutoExpand": false,
@@ -1082,7 +1194,8 @@ final class AppSettings: ObservableObject {
             "vb.criticalAlertEnabled": true,
             "vb.criticalAlertThreshold": 5,
             "vb.plugHudEnabled": true,
-            "vb.hasCompletedWelcome": false
+            "vb.hasCompletedWelcome": false,
+            "vb.hudStyle": HUDStyle.notch.rawValue
         ])
 
         self.liquidGlassEnabled = defaults.bool(forKey: "vb.liquidGlassEnabled")
@@ -1130,6 +1243,14 @@ final class AppSettings: ObservableObject {
         self.criticalAlertThreshold = (3...5).contains(crit) ? crit : 5
         self.plugHudEnabled = defaults.bool(forKey: "vb.plugHudEnabled")
         self.hasCompletedWelcome = defaults.bool(forKey: "vb.hasCompletedWelcome")
+        self.hudStyle = HUDStyle(rawValue: defaults.string(forKey: "vb.hudStyle") ?? "") ?? .notch
+        self.clamshellHeatGuardEnabled = defaults.bool(forKey: "vb.clamshellHeatGuardEnabled")
+        if let rawHK = defaults.string(forKey: "vb.globalHotkey"),
+           let opt = GlobalHotkeyOption(rawValue: rawHK) {
+            self.globalHotkey = opt
+        } else {
+            self.globalHotkey = defaults.bool(forKey: "vb.globalShortcutEnabled") ? .optionCmdV : .off
+        }
         if let mData = defaults.data(forKey: "vb.customMilestones"),
            let decoded = try? JSONDecoder().decode([CustomMilestone].self, from: mData) {
             self.customMilestones = decoded
@@ -1184,6 +1305,14 @@ final class AppSettings: ObservableObject {
         self.criticalAlertThreshold = (3...5).contains(crit) ? crit : 5
         self.plugHudEnabled = defaults.bool(forKey: "vb.plugHudEnabled")
         self.hasCompletedWelcome = defaults.bool(forKey: "vb.hasCompletedWelcome")
+        self.hudStyle = HUDStyle(rawValue: defaults.string(forKey: "vb.hudStyle") ?? "") ?? .notch
+        self.clamshellHeatGuardEnabled = defaults.bool(forKey: "vb.clamshellHeatGuardEnabled")
+        if let rawHK = defaults.string(forKey: "vb.globalHotkey"),
+           let opt = GlobalHotkeyOption(rawValue: rawHK) {
+            self.globalHotkey = opt
+        } else {
+            self.globalHotkey = defaults.bool(forKey: "vb.globalShortcutEnabled") ? .optionCmdV : .off
+        }
         if let mData = defaults.data(forKey: "vb.customMilestones"),
            let decoded = try? JSONDecoder().decode([CustomMilestone].self, from: mData) {
             self.customMilestones = decoded

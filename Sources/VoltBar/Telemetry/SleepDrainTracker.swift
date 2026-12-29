@@ -5,15 +5,15 @@ final class SleepDrainTracker: ObservableObject {
     @Published private(set) var lastSession: SleepSession?
     @Published private(set) var sessions: [SleepSession] = []
 
-    private let fileURL: URL
+    private let fileURL: URL?
     private let pendingKey = "vb.pendingSleepSnapshot"
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private let maxStoredSessions = 50
 
     private let snapshotProvider: () -> BatterySnapshot
-    private let settings: AppSettings
-    private let alerts: AlertManager
+    private let settings: AppSettings?
+    private let alerts: AlertManager?
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
 
@@ -29,6 +29,15 @@ final class SleepDrainTracker: ObservableObject {
 
         loadSessions()
         registerObservers()
+    }
+
+    init(previewLastSession: SleepSession?) {
+        self.fileURL = nil
+        self.snapshotProvider = { BatterySnapshot() }
+        self.settings = nil
+        self.alerts = nil
+        self.lastSession = previewLastSession
+        self.sessions = previewLastSession.map { [$0] } ?? []
     }
 
     deinit {
@@ -108,8 +117,9 @@ final class SleepDrainTracker: ObservableObject {
                         self.appendSession(session)
                     }
 
-                    if self.settings.sleepDrainAlertEnabled && pctLost >= self.settings.sleepDrainThreshold {
-                        self.alerts.notifySleepDrain(session: session, threshold: self.settings.sleepDrainThreshold)
+                    if let settings = self.settings, let alerts = self.alerts,
+                       settings.sleepDrainAlertEnabled && pctLost >= settings.sleepDrainThreshold {
+                        alerts.notifySleepDrain(session: session, threshold: settings.sleepDrainThreshold)
                     }
                 }
             }
@@ -184,7 +194,7 @@ final class SleepDrainTracker: ObservableObject {
     }
 
     private func loadSessions() {
-        guard let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
+        guard let fileURL, let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
         var loaded: [SleepSession] = []
         for line in raw.split(separator: "\n") {
             guard let data = line.data(using: .utf8),
@@ -200,7 +210,7 @@ final class SleepDrainTracker: ObservableObject {
     }
 
     private func appendSession(_ session: SleepSession) {
-        guard var data = try? encoder.encode(session) else { return }
+        guard let fileURL, var data = try? encoder.encode(session) else { return }
         data.append(0x0A)
         if FileManager.default.fileExists(atPath: fileURL.path),
            let handle = try? FileHandle(forWritingTo: fileURL) {
@@ -213,6 +223,7 @@ final class SleepDrainTracker: ObservableObject {
     }
 
     private func rewriteSessions() {
+        guard let fileURL else { return }
         var combined = Data()
         for s in sessions {
             if let d = try? encoder.encode(s) {

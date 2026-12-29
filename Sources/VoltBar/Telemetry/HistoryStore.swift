@@ -2,13 +2,15 @@ import Foundation
 
 final class HistoryStore: ObservableObject {
     @Published private(set) var samples: [HistorySample] = []
+    @Published private(set) var careScore: BatteryCareScore? = nil
 
-    private let fileURL: URL
+    private let fileURL: URL?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private var lastSampleDate: Date?
     private var lastPercent: Int?
     private var lastPlugged: Bool?
+    private var lastCareScoreDayKey: String?
 
     // Incremental calibration tracker (avoids re-scanning history on every 3s tick)
     private enum CalibrationStage: Int { case idle = 0, seenFull = 1, seenLow = 2 }
@@ -20,6 +22,71 @@ final class HistoryStore: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.fileURL = dir.appendingPathComponent("history.jsonl")
         load()
+    }
+
+    init(previewSamples: [HistorySample], careScore: BatteryCareScore? = nil) {
+        self.fileURL = nil
+        self.samples = previewSamples
+        self.careScore = careScore
+        self.lastCareScoreDayKey = "preview"
+    }
+
+    /// Computes and caches the 7-day Battery Care Score at most once per calendar day (lazily on Power tab open).
+    func computeCareScoreIfNeeded() {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        let dayKey = df.string(from: Date())
+        if lastCareScoreDayKey == dayKey { return }
+        lastCareScoreDayKey = dayKey
+
+        let cutoff = Date().addingTimeInterval(-7 * 86400)
+        let recent = samples.filter { $0.timestamp >= cutoff }
+        guard let first = recent.first,
+              let last = recent.last,
+              last.timestamp.timeIntervalSince(first.timestamp) >= 86400 else {
+            careScore = nil
+            return
+        }
+
+        var heatMinutes = 0.0
+        var floatHours = 0.0
+        var deepDrops = 0
+        var inDeepDrop = first.percent < 15
+        if inDeepDrop { deepDrops = 1 }
+
+        for i in 1..<recent.count {
+            let prev = recent[i - 1]
+            let cur = recent[i]
+            let dt = cur.timestamp.timeIntervalSince(prev.timestamp)
+            // Ignore sleep gaps > 20 min
+            if dt > 0 && dt <= 1200 {
+                if (prev.temperatureC ?? 0) >= 38.0 {
+                    heatMinutes += dt / 60.0
+                }
+                if prev.isPluggedIn && prev.percent >= 99 {
+                    floatHours += dt / 3600.0
+                }
+            }
+            if cur.percent < 15 && !inDeepDrop {
+                deepDrops += 1
+                inDeepDrop = true
+            } else if cur.percent >= 20 {
+                inDeepDrop = false
+            }
+        }
+
+        let heatPenalty = min(35.0, heatMinutes / 10.0)
+        let dropPenalty = min(40.0, Double(deepDrops * 8))
+        let floatPenalty = min(25.0, floatHours * 0.5)
+        let finalScore = max(0, min(100, Int((100.0 - heatPenalty - dropPenalty - floatPenalty).rounded())))
+
+        careScore = BatteryCareScore(
+            score: finalScore,
+            heatMinutes: Int(heatMinutes.rounded()),
+            deepDrops: deepDrops,
+            floatHours: floatHours,
+            computedAt: Date()
+        )
     }
 
     func record(_ snap: BatterySnapshot, settings: AppSettings? = nil) {
@@ -258,7 +325,7 @@ final class HistoryStore: ObservableObject {
     }
 
     private func load() {
-        guard let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
+        guard let fileURL, let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
         let cutoff = Date().addingTimeInterval(-14 * 86400)
         var loaded: [HistorySample] = []
         for line in raw.split(separator: "\n") {
@@ -296,7 +363,7 @@ final class HistoryStore: ObservableObject {
     }
 
     private func appendToDisk(_ sample: HistorySample) {
-        guard var data = try? encoder.encode(sample) else { return }
+        guard let fileURL, var data = try? encoder.encode(sample) else { return }
         data.append(0x0A)
         if FileManager.default.fileExists(atPath: fileURL.path),
            let handle = try? FileHandle(forWritingTo: fileURL) {

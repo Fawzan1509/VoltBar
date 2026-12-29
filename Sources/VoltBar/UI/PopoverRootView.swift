@@ -8,12 +8,14 @@ struct PopoverRootView: View {
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var peripherals: PeripheralMonitor
     @EnvironmentObject private var hardwareContext: HardwareContextMonitor
+    @EnvironmentObject private var processEnergy: ProcessEnergyMonitor
     @EnvironmentObject private var localSync: LocalSyncManager
     @EnvironmentObject private var keepAwake: KeepAwakeManager
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Namespace private var tabNamespace
+    @Namespace private var headerNamespace
 
     var onRefresh: () -> Void
     var onClose: () -> Void
@@ -94,6 +96,11 @@ struct PopoverRootView: View {
             }
             if newTab == .power {
                 hardwareContext.refresh()
+                if uiState.popoverVisible {
+                    processEnergy.start()
+                }
+            } else {
+                processEnergy.stop()
             }
         }
     }
@@ -111,9 +118,26 @@ struct PopoverRootView: View {
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
             }
 
+            Spacer(minLength: 4)
+
+            if #available(macOS 26.0, *) {
+                GlassEffectContainer(spacing: 8) {
+                    headerChromeButtons
+                }
+            } else {
+                headerChromeButtons
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var headerChromeButtons: some View {
+        let useGlass = settings.liquidGlassEnabled && !accessibility.reduceTransparency
+
+        HStack(spacing: 6) {
             if keepAwake.mode != .off {
                 let countdown = keepAwake.remainingCompactText ?? "∞"
-                HStack(spacing: 3) {
+                let badge = HStack(spacing: 3) {
                     Image(systemName: keepAwake.mode.systemImage)
                         .font(.system(size: 9.5, weight: .semibold))
                     Text("\(keepAwake.mode.title) · \(countdown)")
@@ -121,12 +145,20 @@ struct PopoverRootView: View {
                         .monospacedDigit()
                 }
                 .foregroundStyle(.orange)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(Color.orange.opacity(0.16), in: Capsule())
-            }
+                .frame(minWidth: 58, alignment: .center)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
 
-            Spacer(minLength: 4)
+                if #available(macOS 26.0, *) {
+                    badge
+                        .background(Color.orange.opacity(0.14), in: Capsule())
+                        .glassEffect(useGlass ? .regular.interactive() : .identity, in: .capsule)
+                        .glassEffectID("hdr.awake", in: headerNamespace)
+                } else {
+                    badge
+                        .background(Color.orange.opacity(0.16), in: Capsule())
+                }
+            }
 
             // Quick Liquid Glass toggle pill
             Button {
@@ -135,14 +167,15 @@ struct PopoverRootView: View {
                 }
             } label: {
                 let hovered = uiState.hoveredControl == "hdr.glass"
-                HStack(spacing: 4) {
+                let inner = HStack(spacing: 4) {
                     Image(systemName: settings.liquidGlassEnabled ? "sparkles" : "square.fill")
                         .font(.system(size: 10.5, weight: .semibold))
                     Text(settings.liquidGlassEnabled ? "Glass" : "Solid")
                         .font(.system(size: 10.5, weight: .semibold))
                 }
                 .foregroundStyle(settings.liquidGlassEnabled ? Color.accentColor : Color.secondary)
-                .padding(.horizontal, 9)
+                .frame(minWidth: 54, alignment: .center)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(
                     settings.liquidGlassEnabled
@@ -151,6 +184,14 @@ struct PopoverRootView: View {
                     in: Capsule()
                 )
                 .contentShape(Capsule())
+
+                if #available(macOS 26.0, *) {
+                    inner
+                        .glassEffect(useGlass ? .regular.interactive() : .identity, in: .capsule)
+                        .glassEffectID("hdr.glass", in: headerNamespace)
+                } else {
+                    inner
+                }
             }
             .buttonStyle(.plain)
             .onHover { uiState.hoveredControl = $0 ? "hdr.glass" : (uiState.hoveredControl == "hdr.glass" ? nil : uiState.hoveredControl) }
@@ -160,7 +201,7 @@ struct PopoverRootView: View {
 
             Button(action: onTogglePin) {
                 let hovered = uiState.hoveredControl == "hdr.pin"
-                Image(systemName: uiState.isPinned ? "pin.fill" : "pin")
+                let inner = Image(systemName: uiState.isPinned ? "pin.fill" : "pin")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(uiState.isPinned ? Color.accentColor : (hovered ? Color.primary : Color.secondary))
                     .frame(width: 26, height: 26)
@@ -176,15 +217,23 @@ struct PopoverRootView: View {
                         }
                     }
                     .contentShape(Circle())
+
+                if #available(macOS 26.0, *) {
+                    inner
+                        .glassEffect(useGlass ? .regular.interactive() : .identity, in: .circle)
+                        .glassEffectID("hdr.pin", in: headerNamespace)
+                } else {
+                    inner
+                }
             }
             .buttonStyle(.plain)
             .onHover { uiState.hoveredControl = $0 ? "hdr.pin" : (uiState.hoveredControl == "hdr.pin" ? nil : uiState.hoveredControl) }
-            .help(uiState.isPinned ? "Unpin and re-dock window" : "Pin window floating on screen")
+            .help(uiState.isPinned ? "Unpin and re-dock window (⌘P)" : "Pin window floating on screen (⌘P)")
             .accessibilityLabel(uiState.isPinned ? "Unpin Window" : "Pin Window")
 
             Button(action: onRefresh) {
                 let hovered = uiState.hoveredControl == "hdr.refresh"
-                Image(systemName: "arrow.clockwise")
+                let inner = Image(systemName: "arrow.clockwise")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(hovered ? Color.primary : Color.secondary)
                     .frame(width: 26, height: 26)
@@ -193,6 +242,14 @@ struct PopoverRootView: View {
                         in: Circle()
                     )
                     .contentShape(Circle())
+
+                if #available(macOS 26.0, *) {
+                    inner
+                        .glassEffect(useGlass ? .regular.interactive() : .identity, in: .circle)
+                        .glassEffectID("hdr.refresh", in: headerNamespace)
+                } else {
+                    inner
+                }
             }
             .buttonStyle(.plain)
             .onHover { uiState.hoveredControl = $0 ? "hdr.refresh" : (uiState.hoveredControl == "hdr.refresh" ? nil : uiState.hoveredControl) }

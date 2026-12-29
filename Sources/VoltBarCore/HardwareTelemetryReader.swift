@@ -13,6 +13,7 @@ public final class HardwareTelemetryReader {
         snap.timestamp = Date()
         snap.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         snap.thermalState = ProcessInfo.processInfo.thermalState
+        snap.isClamshellClosed = Self.readClamshellClosed()
 
         let smcData = smc.read()
         snap.smcAvailable = smcData.available
@@ -207,6 +208,17 @@ public final class HardwareTelemetryReader {
         }
 
         return snap
+    }
+
+    private static func readClamshellClosed() -> Bool {
+        let rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard rootDomain != 0 else { return false }
+        defer { IOObjectRelease(rootDomain) }
+        if let prop = IORegistryEntryCreateCFProperty(rootDomain, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() {
+            if let b = prop as? Bool { return b }
+            if let n = prop as? NSNumber { return n.boolValue }
+        }
+        return false
     }
 
     private static func signedInt64(_ raw: Any?) -> Int64? {

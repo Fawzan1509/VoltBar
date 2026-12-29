@@ -4,7 +4,7 @@ import Foundation
 final class HealthLogStore: ObservableObject {
     @Published private(set) var entries: [HealthLogEntry] = []
 
-    private let fileURL: URL
+    private let fileURL: URL?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private let dateFormatter: DateFormatter = {
@@ -21,6 +21,11 @@ final class HealthLogStore: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.fileURL = dir.appendingPathComponent("health_log.jsonl")
         load()
+    }
+
+    init(previewEntries: [HealthLogEntry]) {
+        self.fileURL = nil
+        self.entries = previewEntries
     }
 
     func record(_ snap: BatterySnapshot) {
@@ -70,7 +75,82 @@ final class HealthLogStore: ObservableObject {
         return entries.count
     }
 
+    /// Least-squares linear regression forecast to Apple's 80% service threshold (requires >= 30 days).
+    var serviceHorizonForecast: ServiceHorizonForecast {
+        guard entries.count >= 30,
+              let first = entries.first,
+              let last = entries.last,
+              let d0 = dateFormatter.date(from: first.date),
+              let dLast = dateFormatter.date(from: last.date),
+              dLast.timeIntervalSince(d0) >= 29.0 * 86400.0 else {
+            return ServiceHorizonForecast(status: .insufficientData, slopePerMonth: nil)
+        }
+
+        var xs: [Double] = []
+        var ys: [Double] = []
+        for entry in entries {
+            guard let h = entry.displayHealth,
+                  let d = dateFormatter.date(from: entry.date) else { continue }
+            xs.append(d.timeIntervalSince(d0) / 86400.0)
+            ys.append(Double(h))
+        }
+        guard xs.count >= 25 else {
+            return ServiceHorizonForecast(status: .insufficientData, slopePerMonth: nil)
+        }
+
+        let n = Double(xs.count)
+        let meanX = xs.reduce(0, +) / n
+        let meanY = ys.reduce(0, +) / n
+        var num = 0.0
+        var den = 0.0
+        for i in 0..<xs.count {
+            let dx = xs[i] - meanX
+            num += dx * (ys[i] - meanY)
+            den += dx * dx
+        }
+        guard den > 0.0001 else {
+            return ServiceHorizonForecast(status: .stable, slopePerMonth: 0)
+        }
+
+        let slopePerDay = num / den
+        let slopePerMonth = slopePerDay * 30.4375
+        let currentHealth = ys.last ?? meanY
+
+        // Positive or near-flat slopes clamp cleanly to Stable
+        guard slopePerDay < -0.005 else {
+            return ServiceHorizonForecast(status: .stable, slopePerMonth: slopePerMonth)
+        }
+        if currentHealth <= 80.0 {
+            return ServiceHorizonForecast(status: .projected(date: Date(), remainingMonths: 0, remainingCycles: 0), slopePerMonth: slopePerMonth)
+        }
+
+        let daysTo80 = (currentHealth - 80.0) / abs(slopePerDay)
+        // Guard against absurd >10-year projections
+        guard daysTo80.isFinite, daysTo80 <= 3650 else {
+            return ServiceHorizonForecast(status: .stable, slopePerMonth: slopePerMonth)
+        }
+
+        let targetDate = Date().addingTimeInterval(daysTo80 * 86400.0)
+        let remMonths = max(1, Int((daysTo80 / 30.4375).rounded()))
+
+        var remCycles: Int? = nil
+        let cycleDelta = last.cycleCount - first.cycleCount
+        let totalDays = max(1.0, dLast.timeIntervalSince(d0) / 86400.0)
+        if cycleDelta >= 5 {
+            let cyclesPerDay = Double(cycleDelta) / totalDays
+            if cyclesPerDay > 0.01 {
+                remCycles = max(0, Int((daysTo80 * cyclesPerDay).rounded()))
+            }
+        }
+
+        return ServiceHorizonForecast(
+            status: .projected(date: targetDate, remainingMonths: remMonths, remainingCycles: remCycles),
+            slopePerMonth: slopePerMonth
+        )
+    }
+
     private func rewriteAll() {
+        guard let fileURL else { return }
         var combined = Data()
         for entry in entries {
             if let d = try? encoder.encode(entry) {
@@ -82,7 +162,7 @@ final class HealthLogStore: ObservableObject {
     }
 
     private func load() {
-        guard let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
+        guard let fileURL, let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
         var loaded: [HealthLogEntry] = []
         for line in raw.split(separator: "\n") {
             guard let data = line.data(using: .utf8),
@@ -94,7 +174,7 @@ final class HealthLogStore: ObservableObject {
     }
 
     private func appendToDisk(_ entry: HealthLogEntry) {
-        guard var data = try? encoder.encode(entry) else { return }
+        guard let fileURL, var data = try? encoder.encode(entry) else { return }
         data.append(0x0A)
         if FileManager.default.fileExists(atPath: fileURL.path),
            let handle = try? FileHandle(forWritingTo: fileURL) {

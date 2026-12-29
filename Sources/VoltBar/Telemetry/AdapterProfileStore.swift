@@ -16,6 +16,11 @@ final class AdapterProfileStore: ObservableObject {
         load()
     }
 
+    init(previewProfiles: [AdapterProfile]) {
+        self.fileURL = URL(fileURLWithPath: "/dev/null")
+        self.profiles = previewProfiles
+    }
+
     func record(snapshot: BatterySnapshot) {
         guard snapshot.isPluggedIn, let adapter = snapshot.adapter, (adapter.watts > 0 || !adapter.name.isEmpty) else {
             lastPluggedIn = false

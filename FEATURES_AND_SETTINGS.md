@@ -1,6 +1,6 @@
-# VoltBar — Features & Settings Guide (v1.7.0)
+# VoltBar — Features & Settings Guide (v1.9.0)
 
-**VoltBar** (`v1.7.0`, bundle ID `local.voltbar.app`) is a native macOS menu bar battery, power, and peripheral monitoring utility built with Swift, SwiftUI, AppKit, Charts, IOKit, CoreBluetooth, IOBluetooth, Network, Sparkle 2, UserNotifications, ServiceManagement, AppIntents, WidgetKit, Carbon, and Darwin `libproc`.
+**VoltBar** (`v1.9.0`, bundle ID `local.voltbar.app`) is a native macOS menu bar battery, power, and peripheral monitoring utility built with Swift, SwiftUI, AppKit, Charts, IOKit, CoreBluetooth, IOBluetooth, Network, Sparkle 2, UserNotifications, ServiceManagement, AppIntents, WidgetKit, Carbon, and Darwin `libproc`.
 
 - **Minimum OS:** macOS 14.0 (native Liquid Glass via `NSGlassEffectView` on macOS 26+, interactive glass on macOS 27+)
 - **Architecture:** `arm64` menu bar agent (`LSUIElement = true`) + shared `VoltBarCore` library + bundled `voltbar` CLI + `VoltBarWidgets` extension
@@ -18,18 +18,25 @@
   - **`voltBolt`:** Minimalist standalone V-shaped lightning bolt (filled charging, `1.4 pt` outline on battery, tiny indicator dot when plugged in idle).
   - **`powerGauge`:** `240°` open-bottom tachometer arc (`210°` → `-30°`) tracking charge (or normalized power draw in `watts` mode) with a small bolt nested at the bottom opening.
 - **Left-Click:** Toggles the borderless floating popover panel (`356 × 532 pt`, `isOpaque = false`, `backgroundColor = .clear`). Auto-dismisses on outside click or `Esc`.
-- **Right-Click / Control-Click Menu:** Native `NSMenu` with:
-  - Battery status summary (disabled header item)
-  - **Keep Awake** submenu (`Off`, `Mac`, `Display`)
-  - **Switch to Solid Theme / Liquid Glass**
-  - **Open macOS Battery Settings…** (`x-apple.systempreferences:com.apple.Battery-Settings.extension`)
-  - **Refresh Now** (`⌘R`)
+- **Right-Click / Control-Click Quick Menu:** Native `NSMenu` with:
+  - Live one-line battery status summary header (disabled, e.g., `43% · −9.4W · 31.3°C`)
+  - **Keep Awake** submenu (`Off`, `Mac · 1h`, `Mac · 2h`, `Display · 1h`, `Indefinite`)
+  - **Pin Popover** toggle (`⌘P`)
+  - **Copy One-Line Status** (copies text summary to `NSPasteboard`)
+  - **Check for Updates…** (Sparkle 2)
   - **Quit VoltBar** (`⌘Q`)
 - **Keyboard Shortcuts (popover open):**
   - `⌘1`–`⌘5`: switch between `Overview`, `History`, `Devices`, `Power`, `Settings`
-  - `⌘R`: manual refresh
-  - `Esc`: close popover
-- **Optional Global Hotkey:** **`⌥⌘V`** via Carbon `RegisterEventHotKey` (disabled by default, `vb.globalShortcutEnabled`, requires **zero** Accessibility permissions).
+  - `⌘R`: force telemetry refresh
+  - `⌘P`: toggle Pin / Tear-Off mode
+  - `⌘K`: cycle Keep Awake (`Off → Mac → Display → Off`)
+  - `Esc`: close popover (only when unpinned)
+- **Configurable Global Hotkey (`vb.globalHotkey`):** Optional Carbon `RegisterEventHotKey` shortcut (`Off`, `⌥⌘V`, `⌃⌥V`, `⌥⇧V`; default `Off`, requires **zero** Accessibility permissions).
+- **`voltbar://` URL Scheme:** Registered under `CFBundleURLTypes` in `Info.plist`:
+  - `voltbar://open/overview`, `voltbar://open/history`, `voltbar://open/devices`, `voltbar://open/power`, `voltbar://open/settings`
+  - `voltbar://keep-awake/toggle`, `voltbar://keep-awake/off`, `voltbar://keep-awake/mac?minutes=60`, `voltbar://keep-awake/display?minutes=60`
+  - `voltbar://pin/toggle`
+- **Built-In Deterministic Screenshot Generator:** Run `VoltBar.app/Contents/MacOS/VoltBar --render-screenshots <output-directory>` to render `2×` Retina PNGs (`overview.png`, `history.png`, `devices.png`, `power.png`, `settings.png`, `notch-hud-compact.png`, `notch-hud-expanded.png`) from isolated mock telemetry without touching real user `history.jsonl` or `UserDefaults`.
 - **Header Controls:** Keep Awake pill (when active), **Glass / Solid** toggle, **Pin / Tear-Off** floating window button (`pin` / `pin.fill` — detaches as a draggable `.floating` HUD disabling outside-click & `Esc` dismissal; unpinning smoothly re-docks beneath the status item), and **Refresh**.
 - **Footer Status Line (no hero duplication):** Plugged in shows `Adapter Watts · Charge Phase` (e.g., `96W Adapter · Charging`); on battery shows `AppleSMC · X.XW System` (or polling cadence).
 - **Liquid Glass HIG ("No Glass on Glass") & Accessibility:** `NSGlassEffectView` lives strictly on the outer popover shell (`20 pt` radius) and optional floating HUD pills; interior cards (`12 pt` radius) use crisp flat translucent fills + top-lit specular strokes with concentric `8 pt` inner pills (`VoltBarMetrics`). Live-observes `Reduce Transparency` (solid opaque `windowBackgroundColor`), `Increase Contrast` (`1 pt` crisp borders & stronger contrast), and `Reduce Motion`.
@@ -42,7 +49,7 @@
 ## 2. Tabs & Features
 
 ### Overview
-- **Hero Battery Card:** Semantic progress ring (green charging, amber On Hold, soft teal full on AC, cool silver/white dark or slate light on battery, orange low, red critical), percentage, charging/hold icon, status label, **Charge Phase** pill when plugged in (`Fast Charge`, `Charging`, `Tapering`, `Trickle`, `On Hold`, `Full`, `Power Deficit`), time estimate respecting **`vb.timeEstimateMode`**, optional wall-clock projection (`Empty ~2:45 AM` / `Full ~11:20 PM` via `vb.showClockTimeEstimate`), and clickable live **signed wattage pill** (`−10.4 W` discharging / `+24.5 W` charging → opens **History → Power (W)**).
+- **Hero Battery Card:** Semantic progress ring (green charging, amber On Hold, soft teal full on AC, cool silver/white dark or slate light on battery, orange low, red critical), percentage, charging/hold icon, status label, **Charge Phase** pill when plugged in (`Fast Charge`, `Charging`, `Tapering`, `Trickle`, `On Hold`, `Full`, `Power Deficit`), **80% vs. 100% split CC/CV charge ETA** when charging below 80% (`80% in 22m · Full in 56m`, reverting to `Full in Xm` at `≥ 80%`), EWMA time remaining when discharging, optional wall-clock projection (`Empty ~2:45 AM` / `Full ~11:20 PM` via `vb.showClockTimeEstimate`), and zero-jitter clickable live **signed wattage pill** (`−10.4 W` discharging / `+24.5 W` charging → opens **History → Power (W)**).
 - **Clickable 2 × 2 Metrics Grid:** Locale-grouped counts (`2,077`, `5,048`, `1,000`), dynamic thermal icon tint (`< 33°C` cyan, `33–39.9°C` amber, `≥ 40°C` coral red), crisp secondary caption contrast, and drill-downs: **Health / Cycles** → **Power → Battery Wear**, **Temperature** → **History → Temp**, and **Capacity** → toggles **`mAh` / `Wh`** (`vb.capacityUnit`).
 - **"Make It Last" Power Budget Advisor:** Collapsible card shown only when unplugged (reorderable/toggleable via **Settings → Overview Layout**). Uses positive discharge magnitude (`abs(batteryPowerW)` → EWMA → `systemPowerW`) and guards `< 0.2 W` with **`Measuring…`** instead of falsely showing `On Track`. Horizon pills (`2h`, `4h`, `6h`, `8h`) use translucent Glass styling with gliding highlights.
 - **Last Sleep Card:** Shown once at least one unplugged sleep session (`≥ 5 min`) is logged via `NSWorkspace.willSleepNotification` / `didWakeNotification`. Stored in `~/Library/Application Support/VoltBar/sleep_sessions.jsonl` (rolling 50 sessions). Also parses `pmset -g log` off the main thread inside `[sleep, wake]` to report total `DarkWake` / maintenance wakes and top friendly wake reasons (`Bluetooth`, `Network / Power Nap`, `RTC Alarm`, `USB / Lid`, `User Activity`) with an expandable detail list.
@@ -82,7 +89,7 @@
 - **Copy Report Button:** Copies a formatted Markdown diagnostic report (`sysctlbyname("hw.model")`, macOS version, charge %, macOS & raw health %, cycles, design vs raw capacity, battery age, temperature, thermal state, adapter specs) to `NSPasteboard.general` with `"Copied"` feedback.
 - **Live Power Flow Bar:** Stacked `Input → System + Charge` bar when plugged in; `Battery → System` bar on battery.
 - **Last Charge Summary:** Compact single-line summary of the most recent completed charging session (`+48% in 34m · avg 41W · peak 35.8°C`), persisted in `vb.lastChargeSession`.
-- **Top Energy Consumers (Popover-Only, Zero-Root):** Lightweight Darwin `libproc` sampler (`proc_listallpids`, `PROC_PIDTASKINFO`, `PROC_PIDTBSDINFO`) grouping helper/renderer children under their owning GUI app via `NSWorkspace.runningApplications`. Shows top 4 apps `≥ 2%` CPU or `"System is idle"`. Starts only when the popover opens and stops/clears immediately on close.
+- **Top Energy Consumers (Power-Tab-Only, Zero-Root):** Lightweight Darwin `libproc` sampler (`proc_listallpids`, `PROC_PIDTASKINFO`, `PROC_PIDTBSDINFO`) grouping helper/renderer children under their owning GUI app via `NSWorkspace.runningApplications`. Lists top 5 apps `≥ 2%` CPU (or `"System is idle"`) with borderless hover highlight, hover-revealed polite **Quit** button for GUI apps (`NSRunningApplication.terminate()`, never self/system daemons), and an **Activity Monitor** shortcut button. Starts strictly while the **Power** tab is actively visible and stops/clears immediately on tab switch or popover close.
 - **Live Power & Thermals:** System/Battery watts, voltage, amperage, temperature, **Thermal State** badge (`Nominal`, `Fair`, `Serious`, `Critical`), conditional read-only **Fan Speed** (`F0Ac` / `F1Ac`, hidden on fanless or stopped-fan Macs), and SMC status.
 - **Power Adapter & Saved Chargers:** Adapter name, rated watts, rail voltage, live negotiated USB-PD input (`PowerTelemetryData`: `SystemVoltageIn × SystemCurrentIn = W`), subtle **Cable Bottleneck Hint** (`"Input capped at 60W — check USB-C cable rating"` when rated `≥ 90W` and capped near `60W` under load/charging below 80%), **Charger cannot keep up with system load** warning during a Power Deficit, and collapsible **Saved Chargers** (`~/Library/Application Support/VoltBar/adapter_profiles.json`) tracking peak observed watts, average charge temperature, session count, and last used date with right-click **Rename…** / **Remove Profile**.
 - **Battery Wear & Long-Term Health Log:**
@@ -96,17 +103,21 @@
 - **Live Drain Context Strip & USB Power Draw (Power Tab):** One-line display brightness (`IODisplayGetFloatParameter` if readable), refresh rate (`NSScreen.main?.maximumFramesPerSecond`), and external USB device count. Collapsible **USB Power Draw** queries `IOUSBHostDevice` strictly when **Power** tab is open (filtering internal controllers/root hubs) and estimates total 5V bus allocation.
 - **Unplugged App Leaderboard (`session_apps.json`):** Zero-polling foreground app tracker via `NSWorkspace.didActivateApplicationNotification` (paused during sleep/charging), shown as `Most active:` top-3 summary in **History → Since Unplug**.
 - **Privacy-Safe Diagnostics (`Export Diagnostics…`):** Plain-text bundle containing version/hardware, non-secret `vb.*` prefs, SMC key availability, redacted `AppleSmartBattery` dump (strips all serial numbers, UUIDs, device names, and webhook URLs), and last 30 warnings/errors.
-  - **Daily Health Log:** Append-only `~/Library/Application Support/VoltBar/health_log.jsonl` (max 1 entry per calendar day, never auto-pruned) with compact **Health Trend** sparkline (once 2+ entries exist) and projected wear rate (`%/100 cycles`).
+  - **Daily Health Log, Care Score & 80% Service Horizon:** Append-only `~/Library/Application Support/VoltBar/health_log.jsonl` (max 1 entry per calendar day, never auto-pruned) with compact **Health Trend** sparkline (2+ entries), projected wear rate (`%/100 cycles`), cached daily **7-Day Battery Care Score** (`0–100`, deducting heat `≥ 38°C`, deep drops `< 15%`, and `99–100%` AC float hours), **`1,000`-cycle design rating bar**, and **80% Service Horizon** linear regression forecast (`≥ 30 days` of data; clamps flat/positive slopes cleanly to `"Stable — minimal wear detected"`).
 
 ### Settings
 - **Appearance & Liquid Glass:** Liquid Glass toggle, Glass Style (`Regular` / `Clear`), **Adaptive Battery Tint** (default `false` — neutral glass), Theme (`System` / `Light` / `Dark`).
 - **Menu Bar:** 8-mode Display Style grid (`Icon`, `%`, `Icon + %`, `Watts`, `Time`, `Clock`, `Temp`, `% + W`), 3-style **Icon Style** selector (`Ring`, `Bolt`, `Gauge` with live previews), **Auto-Expand Menu Bar** (`vb.menuBarAutoExpand`), and Temperature Unit (`°C` / `°F`).
-- **Alerts & Safety:** Low Battery (`10–40%`), High Temp (`35–50°C`, includes a one-shot ~1s two-tick `libproc` overheating culprit process & CPU % when `> 15%`), Sleep Drain (`3–15%`), Keep Awake Cutoff (`10–40%`), **Low Time Alert** (`10–45 min`, step `5`, re-arms at `+10 min` or plugged in), **Peripheral Low Battery** (`10–30%`, step `5`, passive IOKit HID checks only — zero background BLE scanning), **Unusual Drain Alert** (`1.5×` / `2.0×` / `2.5×`, `≥ 15W` floor, one-shot `libproc` culprit hint, re-arms below `baseline × (multiplier − 0.4)`), **Critical Battery Escalation** (`3%` / `4%` / `5%`, `Sosumi` alert sound + non-activating floating Liquid Glass warning banner with `Dismiss`, auto-dismisses on plug-in), and optional **Floating HUD Alerts** (`vb.floatingHudAlertsEnabled`, non-activating Liquid Glass pill below menu bar/notch, 4.5 s auto-dismiss or click to close).
+- **Dynamic Island Notch HUD (`vb.hudStyle`, default `notch`):** Borderless above-menu-bar `NSPanel` (`NotchHUDController`) fusing seamlessly with the MacBook hardware notch via strictly public `NSScreen` APIs (`NotchGeometry`: `safeAreaInsets.top`, `auxiliaryTopLeftArea`, `auxiliaryTopRightArea`, fallback `185 pt`; non-notched external fallback floats `6 pt` below the menu bar). Uses an `InsettableShape` concave-shoulder pure-black `NotchShape` with smooth spring physics, bottom-curve specular edge (high-contrast red border on Critical Battery), camera-safe layout reservation, in-place morphing, hover-to-pause (`1.2 s` grace period on exit), click-to-dismiss with haptics, Reduce Motion cross-fade, and complete `orderOut(nil)` zero-idle teardown when collapsed.
+  - **Mode A — Compact Wing:** Plug-In/Unplug, Unplug Target Reached, Custom Milestones, Keep Awake toggled. Expands horizontally out of both sides of the notch with an SF Symbol left wing, reserved camera spacer, and crisp monospaced right wing.
+  - **Mode B — Expanded Island:** AirPods Instant-Connect (`L`/`R`/`Case` mini-rings), High Temp / Unusual Drain (with top culprit process & CPU %), Low Battery, and persistent Critical Battery (`3%–5%`, red edge, `Dismiss` pill, auto-collapses instantly on plug-in).
+  - **Classic Fallback (`glassPill`):** Preserves the Liquid Glass floating pill overlays below the menu bar/notch.
+- **Settings → Alerts & Safety:** Low Battery (`10–40%`), High Temp (`35–50°C`, includes a one-shot ~1s two-tick `libproc` overheating culprit process & CPU % when `> 15%`), **Clamshell Heat Guard** (`vb.clamshellHeatGuardEnabled`, default `true`, reads public `AppleClamshellState` from `IOPMrootDomain` and alerts at `≥ 39°C` or serious/critical thermal state while closed on AC with `< 36°C` / lid-open hysteresis), Sleep Drain (`3–15%`), Keep Awake Cutoff (`10–40%`), **Low Time Alert** (`10–45 min`, step `5`, re-arms at `+10 min` or plugged in), **Peripheral Low Battery** (`10–30%`, step `5`, passive IOKit HID checks only — zero background BLE scanning), **Unusual Drain Alert** (`1.5×` / `2.0×` / `2.5×`, `≥ 15W` floor, one-shot `libproc` culprit hint, re-arms below `baseline × (multiplier − 0.4)`), **Critical Battery Escalation** (`3%` / `4%` / `5%`, `Sosumi` alert sound + persistent Dynamic Island / floating banner with `Dismiss`, auto-dismisses on plug-in), **Plug-In / Unplug HUD** (`vb.plugHudEnabled`), **Floating HUD Alerts** (`vb.floatingHudAlertsEnabled`), **HUD Style** (`Notch Island` / `Glass Pill`), and **Preview Notch HUD** button. Stepped alert sliders render native SwiftUI `SliderTick` marks on macOS 26+.
 - **Automation & Webhooks (`vb.webhooksEnabled`):** Disabled by default. Triggers local HTTP `POST`/`GET` webhooks (e.g., Home Assistant / smart-plug bridge) or executable local scripts with a `5-second` timeout off the main thread on `unplug_target_reached`, `low_battery`, `high_temp`, and `unusual_drain` (respects alert hysteresis, includes **Test Hook** button). Stored in `~/Library/Application Support/VoltBar/hooks.json`. Placeholders: `{{percent}}`, `{{power_w}}`, `{{temp_c}}`, `{{event}}`.
 - **Backup & Restore:** Exports/imports `VoltBar-Backup-YYYY-MM-DD.json` (`schema_version: 1`) bundling `vb.*` preferences, `health_log.jsonl` (merged by date without losing newer local days), `adapter_profiles.json`, and configured `hooks.json` rules via `NSSavePanel` / `NSOpenPanel`.
 - **Overview Layout:** Toggle visibility (`eye`) and reorder lower Overview cards (`Power Budget`, `Last Sleep`, `Unplug Reminder`, `Keep Awake`) persisted in `vb.overviewCardOrder` / `vb.hiddenOverviewCards`.
 - **General:** **Capacity Unit** (`mAh` / `Wh`), **Time Estimate** (`Smoothed` / `macOS Native`, default `Smoothed`), **Wall-Clock Estimate** (`vb.showClockTimeEstimate`, default `true`), **Haptic Feedback** (`vb.hapticsEnabled`, default `true`), **Global Shortcut (`⌥⌘V`)** (default `false`), **Command-Line Tool (`voltbar`)** symlink status + one-click **Copy Install Command** button, **Backup & Restore** (`.json`), **Export Diagnostics…** (privacy-redacted), **Sparkle 2 Updates** (**`Check for Updates…`** button activating the menu bar agent + **`Automatically check for updates`** toggle off by default; detects Homebrew Cask installs and defers to `brew upgrade --cask voltbar`), and **Launch at Login** (`SMAppService.mainApp`).
-- **Apple Shortcuts (`AppIntents`):** Native read-only/control intents (`GetBatteryStatusIntent`, `GetBatteryHealthIntent`, `SetKeepAwakeIntent` with optional duration in minutes), executable without opening a visible window.
+- **Apple Shortcuts (`AppIntents`):** Native read-only/control intents (`GetBatteryStatusIntent`, `GetBatteryHealthIntent`, `SetKeepAwakeDurationIntent`, plus legacy `SetKeepAwakeIntent`) registered via `VoltBarShortcutsProvider`, executable without opening a visible window.
 - **Desktop Widgets & Control Center (`VoltBarWidgets`):** Shared read-only `widget_snapshot.json` (App Group `group.local.voltbar.app` with `~/Library/Application Support/VoltBar/widget_snapshot.json` fallback) powering Small & Medium desktop widgets (macOS 26+ Liquid Glass, macOS 14–25 material fallback) and a macOS 26+ `ControlWidgetToggle` for Keep Awake.
 
 ---
@@ -124,6 +135,7 @@
 | Time Estimate Mode | `vb.timeEstimateMode` | `String` | `smoothed`, `macosNative` | `smoothed` |
 | Wall-Clock Time Estimate | `vb.showClockTimeEstimate` | `Bool` | `true` / `false` | `true` |
 | Floating HUD Alerts | `vb.floatingHudAlertsEnabled` | `Bool` | `true` / `false` | `false` |
+| HUD Style | `vb.hudStyle` | `String` | `notch`, `glassPill` | `notch` |
 | Temperature Unit | `vb.tempUnit` | `String` | `celsius`, `fahrenheit` | `celsius` |
 | Unplug Reminder | `vb.unplugReminderEnabled` | `Bool` | `true` / `false` | `true` |
 | Unplug Target | `vb.unplugTargetPercent` | `Int` | `75`, `80`, `85`, `90`, `95` | `80` |
@@ -137,7 +149,9 @@
 | Keep Awake Cutoff Percent | `vb.keepAwakeMinBatteryPercent` | `Int` | `10`–`40` (step `5`) | `20` |
 | Pinned Device IDs | `vb.pinnedDeviceIDs` | `[String]` | Array of device IDs | `[]` |
 | Hidden Device IDs | `vb.hiddenDeviceIDs` | `[String]` | Array of device IDs | `[]` |
-| Global Shortcut (`⌥⌘V`) | `vb.globalShortcutEnabled` | `Bool` | `true` / `false` | `false` |
+| Global Shortcut (legacy) | `vb.globalShortcutEnabled` | `Bool` | `true` / `false` | `false` |
+| Global Hotkey | `vb.globalHotkey` | `String` | `off`, `optionCmdV`, `controlOptionV`, `optionShiftV` | `off` |
+| Clamshell Heat Guard | `vb.clamshellHeatGuardEnabled` | `Bool` | `true` / `false` | `true` |
 | Auto-Expand Menu Bar | `vb.menuBarAutoExpand` | `Bool` | `true` / `false` | `false` |
 | Low Time Alert | `vb.lowTimeAlertEnabled` | `Bool` | `true` / `false` | `false` |
 | Low Time Threshold | `vb.lowTimeThresholdMinutes` | `Int` | `10`–`45` (step `5`) | `15` |

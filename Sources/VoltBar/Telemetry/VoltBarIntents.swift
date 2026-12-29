@@ -69,7 +69,8 @@ struct GetBatteryHealthIntent: AppIntent {
         let macH = s.appleHealthPercent.map { "\($0)%" } ?? "N/A"
         let rawH = s.rawHealthPercent.map { "\($0)%" } ?? "N/A"
         let full = s.rawMaxCapacitymAh > 0 ? s.rawMaxCapacitymAh : s.nominalCapacitymAh
-        let summary = "macOS Health: \(macH) | Raw Health: \(rawH) | Cycles: \(s.cycleCount) | Capacity: \(full) / \(s.designCapacitymAh) mAh"
+        let tempText = s.effectiveTemperatureC.map { String(format: "%.1f°C", $0) } ?? "N/A"
+        let summary = "macOS Health: \(macH) | Raw Health: \(rawH) | Cycles: \(s.cycleCount) | Temp: \(tempText) | Capacity: \(full) / \(s.designCapacitymAh) mAh"
         return .result(value: summary, dialog: IntentDialog(stringLiteral: summary))
     }
 }
@@ -111,6 +112,54 @@ struct SetKeepAwakeIntent: AppIntent {
 }
 
 @available(macOS 14.0, *)
+struct SetKeepAwakeDurationIntent: AppIntent {
+    static var title: LocalizedStringResource = "Set Keep Awake Duration"
+    static var description = IntentDescription("Starts VoltBar Keep Awake in Mac or Display mode for a chosen duration in minutes, or turns it Off.")
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "Mode")
+    var mode: KeepAwakeModeOption
+
+    @Parameter(title: "Duration (minutes)", default: 60)
+    var durationMinutes: Int
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        guard let keepAwake = VoltBarIntentBridge.keepAwake else {
+            return .result(dialog: "VoltBar is not currently running.")
+        }
+        let selectedMode = mode.awakeMode
+        let mins = durationMinutes
+        await MainActor.run {
+            if selectedMode == .off {
+                keepAwake.setMode(.off)
+                return
+            }
+            if mins <= 0 {
+                keepAwake.setDuration(.indefinite)
+            } else if mins <= 30 {
+                keepAwake.setDuration(.min30)
+            } else if mins <= 60 {
+                keepAwake.setDuration(.hour1)
+            } else if mins <= 120 {
+                keepAwake.setDuration(.hour2)
+            } else {
+                keepAwake.setDuration(.indefinite)
+            }
+            keepAwake.setMode(selectedMode)
+        }
+        let label: String
+        if selectedMode == .off {
+            label = "Keep Awake turned off."
+        } else if mins <= 0 {
+            label = "Keep Awake set to \(selectedMode.title) indefinitely."
+        } else {
+            label = "Keep Awake set to \(selectedMode.title) for \(mins) minutes."
+        }
+        return .result(dialog: IntentDialog(stringLiteral: label))
+    }
+}
+
+@available(macOS 14.0, *)
 struct VoltBarShortcutsProvider: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -126,9 +175,9 @@ struct VoltBarShortcutsProvider: AppShortcutsProvider {
             systemImageName: "heart.circle"
         )
         AppShortcut(
-            intent: SetKeepAwakeIntent(),
+            intent: SetKeepAwakeDurationIntent(),
             phrases: ["Set Keep Awake in \(.applicationName)"],
-            shortTitle: "Set Keep Awake",
+            shortTitle: "Keep Awake",
             systemImageName: "cup.and.saucer.fill"
         )
     }

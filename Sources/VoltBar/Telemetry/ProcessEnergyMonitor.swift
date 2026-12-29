@@ -12,6 +12,12 @@ final class ProcessEnergyMonitor: ObservableObject {
     private var previousSample: [pid_t: SampleEntry] = [:]
     private var active = false
 
+    init() {}
+
+    init(previewConsumers: [EnergyConsumer]) {
+        self.topConsumers = previewConsumers
+    }
+
     private static let timebase: mach_timebase_info_data_t = {
         var info = mach_timebase_info_data_t()
         if mach_timebase_info(&info) != KERN_SUCCESS || info.denom == 0 {
@@ -259,11 +265,12 @@ final class ProcessEnergyMonitor: ObservableObject {
                 pid: pid,
                 name: name,
                 cpuPercent: min(cpu, maxCPU),
-                icon: groupedIcons[pid] ?? nil
+                icon: groupedIcons[pid] ?? nil,
+                isGUIApp: guiApps[pid] != nil
             )
         }
 
-        return Array(filtered.sorted { $0.cpuPercent > $1.cpuPercent }.prefix(4))
+        return Array(filtered.sorted { $0.cpuPercent > $1.cpuPercent }.prefix(5))
     }
 
     private static func processName(for pid: pid_t) -> String {

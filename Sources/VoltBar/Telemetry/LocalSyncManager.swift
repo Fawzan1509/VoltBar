@@ -24,6 +24,11 @@ final class LocalSyncManager: ObservableObject {
         }
     }
 
+    init(previewMacs: [NearbyMac]) {
+        self.localID = "preview-local"
+        self.nearbyMacs = previewMacs
+    }
+
     deinit {
         stopBrowsing()
         stopAdvertising()

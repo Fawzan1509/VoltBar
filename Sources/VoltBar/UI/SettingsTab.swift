@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsTab: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var sparkleUpdater: SparkleUpdater
+    @EnvironmentObject private var notchHUD: NotchHUDController
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var history: HistoryStore
     @EnvironmentObject private var healthLog: HealthLogStore
@@ -222,10 +223,14 @@ struct SettingsTab: View {
                             .controlSize(.mini)
                     }
                     if settings.lowBatteryAlertEnabled {
-                        Slider(value: Binding(
-                            get: { Double(settings.lowBatteryThreshold) },
-                            set: { settings.lowBatteryThreshold = Int($0.rounded()) }
-                        ), in: 10...40, step: 5)
+                        SteppedAlertSlider(
+                            value: Binding(
+                                get: { Double(settings.lowBatteryThreshold) },
+                                set: { settings.lowBatteryThreshold = Int($0.rounded()) }
+                            ),
+                            bounds: 10...40,
+                            step: 5
+                        )
                     }
 
                     Divider().opacity(0.4)
@@ -239,7 +244,23 @@ struct SettingsTab: View {
                             .controlSize(.mini)
                     }
                     if settings.heatAlertEnabled {
-                        Slider(value: $settings.heatThresholdC, in: 35...50, step: 1)
+                        SteppedAlertSlider(value: $settings.heatThresholdC, bounds: 35...50, step: 1)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Clamshell Heat Guard")
+                                .font(.system(size: 11.5))
+                            Text("Alerts at ≥39°C or serious thermal while lid closed on AC")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.clamshellHeatGuardEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
                     }
 
                     Divider().opacity(0.4)
@@ -286,10 +307,14 @@ struct SettingsTab: View {
                             .controlSize(.mini)
                     }
                     if settings.lowTimeAlertEnabled {
-                        Slider(value: Binding(
-                            get: { Double(settings.lowTimeThresholdMinutes) },
-                            set: { settings.lowTimeThresholdMinutes = Int($0.rounded()) }
-                        ), in: 10...45, step: 5)
+                        SteppedAlertSlider(
+                            value: Binding(
+                                get: { Double(settings.lowTimeThresholdMinutes) },
+                                set: { settings.lowTimeThresholdMinutes = Int($0.rounded()) }
+                            ),
+                            bounds: 10...45,
+                            step: 5
+                        )
                     }
 
                     Divider().opacity(0.4)
@@ -303,10 +328,14 @@ struct SettingsTab: View {
                             .controlSize(.mini)
                     }
                     if settings.peripheralLowBatteryAlertEnabled {
-                        Slider(value: Binding(
-                            get: { Double(settings.peripheralLowBatteryThreshold) },
-                            set: { settings.peripheralLowBatteryThreshold = Int($0.rounded()) }
-                        ), in: 10...30, step: 5)
+                        SteppedAlertSlider(
+                            value: Binding(
+                                get: { Double(settings.peripheralLowBatteryThreshold) },
+                                set: { settings.peripheralLowBatteryThreshold = Int($0.rounded()) }
+                            ),
+                            bounds: 10...30,
+                            step: 5
+                        )
                     }
 
                     Divider().opacity(0.4)
@@ -394,9 +423,9 @@ struct SettingsTab: View {
                     Divider().opacity(0.4)
                     HStack {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("Plug-In / Unplug Pill")
+                            Text("Plug-In / Unplug HUD")
                                 .font(.system(size: 11.5))
-                            Text("Brief Glass pill below notch on cable change")
+                            Text(settings.hudStyle == .notch ? "Expands from notch on cable change" : "Brief Glass pill below menu bar")
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(.tertiary)
                         }
@@ -412,7 +441,7 @@ struct SettingsTab: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Floating HUD Alerts")
                                 .font(.system(size: 11.5))
-                            Text("Show Glass alert pill below menu bar")
+                            Text(settings.hudStyle == .notch ? "Show alerts inside Dynamic Island notch" : "Show Glass alert pill below menu bar")
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(.tertiary)
                         }
@@ -421,6 +450,79 @@ struct SettingsTab: View {
                             .toggleStyle(.switch)
                             .labelsHidden()
                             .controlSize(.mini)
+                    }
+
+                    Divider().opacity(0.4)
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Text("HUD Style")
+                                .font(.system(size: 11.5))
+                            Spacer()
+                            HStack(spacing: 5) {
+                                ForEach(HUDStyle.allCases) { style in
+                                    let sel = settings.hudStyle == style
+                                    let key = "hud.style.\(style.rawValue)"
+                                    let hovered = uiState.hoveredControl == key
+                                    Button {
+                                        Haptics.alignment()
+                                        settings.hudStyle = style
+                                    } label: {
+                                        Text(style.title)
+                                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .foregroundStyle(sel ? Color.accentColor : Color.primary)
+                                            .background(
+                                                sel ? VoltPalette.selectedChipFill(colorScheme: colorScheme) : Color.primary.opacity(hovered ? 0.12 : 0.06),
+                                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            )
+                                            .overlay {
+                                                if sel {
+                                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                        .strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1)
+                                                }
+                                            }
+                                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .onHover { uiState.hoveredControl = $0 ? key : (uiState.hoveredControl == key ? nil : uiState.hoveredControl) }
+                                    .help("Use \(style.title) for transient battery and peripheral HUD overlays")
+                                    .accessibilityLabel("HUD Style: \(style.title)")
+                                    .accessibilityValue(sel ? "Selected" : "")
+                                }
+                            }
+                        }
+
+                        if settings.hudStyle == .notch {
+                            Button {
+                                Haptics.alignment()
+                                notchHUD.previewCycle()
+                            } label: {
+                                let hovered = uiState.hoveredControl == "hud.preview"
+                                HStack(spacing: 6) {
+                                    Image(systemName: "macbook.gen2")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("Preview Notch HUD")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .foregroundStyle(Color.accentColor)
+                                .background(
+                                    Color.accentColor.opacity(hovered ? 0.18 : 0.12),
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                )
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.75)
+                                }
+                                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { uiState.hoveredControl = $0 ? "hud.preview" : (uiState.hoveredControl == "hud.preview" ? nil : uiState.hoveredControl) }
+                            .help("Cycles through Compact Wing, AirPods, and Alert notch HUD previews")
+                            .accessibilityLabel("Preview Notch HUD")
+                        }
                     }
                 }
             }
@@ -558,17 +660,20 @@ struct SettingsTab: View {
                     Divider().opacity(0.4)
                     HStack {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("Global Shortcut (⌥⌘V)")
+                            Text("Global Hotkey")
                                 .font(.system(size: 11.5))
-                            Text("Toggle popover from anywhere")
+                            Text("Toggle popover from anywhere (zero permissions)")
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(.tertiary)
                         }
                         Spacer()
-                        Toggle("", isOn: $settings.globalShortcutEnabled)
-                            .toggleStyle(.switch)
-                            .labelsHidden()
-                            .controlSize(.mini)
+                        Picker("", selection: $settings.globalHotkey) {
+                            ForEach(GlobalHotkeyOption.allCases) { opt in
+                                Text(opt.title).tag(opt)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 90)
                     }
 
                     Divider().opacity(0.4)
@@ -1013,8 +1118,8 @@ struct SettingsTab: View {
     }
 
     private var updateCheckRow: some View {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.7.0"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "10"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.0"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "12"
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -1116,5 +1221,29 @@ struct SettingsTab: View {
             return "Native NSGlassEffectView active"
         }
         return "Vibrancy material fallback (macOS < 26)"
+    }
+}
+
+/// Stepped alert threshold slider using native tick marks on macOS 26+ with plain Slider fallback on macOS 14–25.
+struct SteppedAlertSlider: View {
+    @Binding var value: Double
+    var bounds: ClosedRange<Double>
+    var step: Double
+
+    var body: some View {
+        if #available(macOS 26.0, *) {
+            Slider(
+                value: $value,
+                in: bounds,
+                step: step,
+                label: { EmptyView() },
+                tick: { tickValue in
+                    SliderTick("", tickValue)
+                }
+            )
+            .labelsHidden()
+        } else {
+            Slider(value: $value, in: bounds, step: step)
+        }
     }
 }

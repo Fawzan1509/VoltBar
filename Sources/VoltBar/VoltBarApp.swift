@@ -18,6 +18,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
     private var hardwareContext: HardwareContextMonitor!
     private var sessionApps: SessionAppTracker!
     private var hudController: FloatingHUDController!
+    private var notchHUD: NotchHUDController!
     private var plugHUD: PlugHUDController!
     private var criticalController: CriticalAlertController!
     private var airpodsHUD: AirPodsConnectHUD!
@@ -31,6 +32,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
     private var panelController: MenuBarPanelController!
     private var cancellables = Set<AnyCancellable>()
     private var lastWidgetReloadKey: String = ""
+    private var lastKeepAwakeMode: AwakeMode?
     private var widgetCommandObserver: NSObjectProtocol?
     private var openPopoverObserver: NSObjectProtocol?
 
@@ -73,14 +75,16 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         hardwareContext = HardwareContextMonitor()
         sessionApps = SessionAppTracker()
         hudController = FloatingHUDController(settings: settings)
-        plugHUD = PlugHUDController(settings: settings, accessibility: accessibility)
+        notchHUD = NotchHUDController(accessibility: accessibility)
+        plugHUD = PlugHUDController(settings: settings, accessibility: accessibility, notchHUD: notchHUD)
         criticalController = CriticalAlertController(settings: settings)
-        airpodsHUD = AirPodsConnectHUD(settings: settings)
+        airpodsHUD = AirPodsConnectHUD(settings: settings, notchHUD: notchHUD)
         localSync = LocalSyncManager()
         alerts = AlertManager(
             settings: settings,
             hudController: hudController,
             criticalController: criticalController,
+            notchHUD: notchHUD,
             webhooks: webhooks
         )
         peripherals = PeripheralMonitor()
@@ -111,9 +115,21 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             .store(in: &cancellables)
 
         keepAwake.$mode
-            .sink { [weak self] _ in
-                guard let self, let monitor = self.monitor else { return }
+            .sink { [weak self] mode in
+                guard let self else { return }
+                let prev = self.lastKeepAwakeMode
+                self.lastKeepAwakeMode = mode
+                guard let monitor = self.monitor else { return }
                 self.writeWidgetSnapshot(from: monitor.snapshot, forceReload: true)
+                if let prev, prev != mode, self.settings.hudStyle == .notch, self.settings.floatingHudAlertsEnabled {
+                    self.notchHUD.show(.compact(
+                        id: "vb.keepawake",
+                        icon: mode.systemImage,
+                        accent: mode == .off ? .secondary : VoltPalette.onHoldAmber,
+                        rightText: mode == .off ? "Sleep Normal" : "Awake · \(mode.title)",
+                        duration: 2.5
+                    ))
+                }
             }
             .store(in: &cancellables)
 
@@ -172,6 +188,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             uiState: uiState,
             accessibility: accessibility,
             sparkleUpdater: sparkleUpdater,
+            notchHUD: notchHUD,
             monitor: monitor,
             history: history,
             healthLog: healthLog,
@@ -194,6 +211,55 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
                 }
             }
         )
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            handleDeepLink(url)
+        }
+    }
+
+    private func handleDeepLink(_ url: URL) {
+        guard url.scheme?.lowercased() == "voltbar" else { return }
+        let host = url.host?.lowercased() ?? ""
+        let pathParts = url.path.split(separator: "/").map { $0.lowercased() }
+        let action = pathParts.first ?? ""
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let minsParam = comps?.queryItems?.first(where: { $0.name == "minutes" })?.value.flatMap(Int.init)
+
+        switch host {
+        case "open":
+            if let tab = AppTab(rawValue: action) {
+                settings.selectedTab = tab
+            }
+            panelController?.openPanel()
+        case "keep-awake":
+            switch action {
+            case "off":
+                keepAwake.setMode(.off)
+            case "toggle":
+                keepAwake.setMode(keepAwake.mode == .off ? .mac : .off)
+            case "mac", "display":
+                let mode: AwakeMode = action == "display" ? .display : .mac
+                if let mins = minsParam {
+                    if mins <= 30 { keepAwake.setDuration(.min30) }
+                    else if mins <= 60 { keepAwake.setDuration(.hour1) }
+                    else if mins <= 120 { keepAwake.setDuration(.hour2) }
+                    else { keepAwake.setDuration(.indefinite) }
+                } else {
+                    keepAwake.setDuration(.indefinite)
+                }
+                keepAwake.setMode(mode)
+            default:
+                break
+            }
+        case "pin":
+            if action == "toggle" {
+                panelController?.togglePin()
+            }
+        default:
+            break
+        }
     }
 
     private func writeWidgetSnapshot(from snap: BatterySnapshot, forceReload: Bool) {

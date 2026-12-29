@@ -19,6 +19,16 @@ final class PeripheralMonitor: NSObject, ObservableObject, CBCentralManagerDeleg
     private let batteryServiceUUID = CBUUID(string: "180F")
     private let batteryLevelUUID = CBUUID(string: "2A19")
 
+    override init() {
+        super.init()
+    }
+
+    init(previewDevices: [PeripheralDevice]) {
+        super.init()
+        self.devices = previewDevices
+        self.bluetoothState = .poweredOn
+    }
+
     func setUSBCheckEnabled(_ enabled: Bool) {
         usbCheckEnabled = enabled
         if !enabled {

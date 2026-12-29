@@ -14,6 +14,7 @@ final class MenuBarPanelController: NSObject {
     private let uiState: UIState
     private let accessibility: AccessibilityMonitor
     private let sparkleUpdater: SparkleUpdater
+    private let notchHUD: NotchHUDController
     private let monitor: BatteryMonitor
     private let history: HistoryStore
     private let healthLog: HealthLogStore
@@ -41,6 +42,7 @@ final class MenuBarPanelController: NSObject {
         uiState: UIState,
         accessibility: AccessibilityMonitor,
         sparkleUpdater: SparkleUpdater,
+        notchHUD: NotchHUDController,
         monitor: BatteryMonitor,
         history: HistoryStore,
         healthLog: HealthLogStore,
@@ -59,6 +61,7 @@ final class MenuBarPanelController: NSObject {
         self.uiState = uiState
         self.accessibility = accessibility
         self.sparkleUpdater = sparkleUpdater
+        self.notchHUD = notchHUD
         self.monitor = monitor
         self.history = history
         self.healthLog = healthLog
@@ -120,6 +123,7 @@ final class MenuBarPanelController: NSObject {
         .environmentObject(uiState)
         .environmentObject(accessibility)
         .environmentObject(sparkleUpdater)
+        .environmentObject(notchHUD)
         .environmentObject(monitor)
         .environmentObject(history)
         .environmentObject(healthLog)
@@ -151,7 +155,7 @@ final class MenuBarPanelController: NSObject {
         hotKey = GlobalHotKey { [weak self] in
             self?.togglePanel()
         }
-        hotKey?.setEnabled(settings.globalShortcutEnabled)
+        hotKey?.setOption(settings.globalHotkey)
     }
 
     private func bindUpdates() {
@@ -226,10 +230,10 @@ final class MenuBarPanelController: NSObject {
             }
             .store(in: &cancellables)
 
-        settings.$globalShortcutEnabled
+        settings.$globalHotkey
             .receive(on: RunLoop.main)
-            .sink { [weak self] enabled in
-                self?.hotKey?.setEnabled(enabled)
+            .sink { [weak self] opt in
+                self?.hotKey?.setOption(opt)
             }
             .store(in: &cancellables)
     }
@@ -325,10 +329,12 @@ final class MenuBarPanelController: NSObject {
         let menu = NSMenu()
         let snap = monitor.snapshot
 
-        let estSuffix = snap.effectiveTimeEstimateText(mode: settings.timeEstimateMode).map { " · \($0)" } ?? ""
+        let wVal = snap.isPluggedIn ? snap.batteryPowerW : -(snap.smcSystemPowerW.map { snap.batteryPowerW < -0.15 ? abs(snap.batteryPowerW) : $0 } ?? abs(snap.batteryPowerW))
+        let wStr = abs(wVal) < 0.15 ? "0.0W" : (wVal > 0 ? String(format: "+%.1fW", wVal) : String(format: "−%.1fW", abs(wVal)))
+        let tempPart = snap.effectiveTemperatureC.map { " · \(settings.tempUnit.format($0, decimals: 1))" } ?? ""
         let headerTitle = snap.hasBattery
-            ? "\(snap.percent)% — \(snap.statusLabel)\(estSuffix)"
-            : snap.statusLabel
+            ? "\(snap.percent)% · \(wStr)\(tempPart)"
+            : "\(snap.statusLabel) · \(wStr)"
         let headerItem = NSMenuItem(title: headerTitle, action: nil, keyEquivalent: "")
         headerItem.isEnabled = false
         menu.addItem(headerItem)
@@ -337,29 +343,42 @@ final class MenuBarPanelController: NSObject {
         // Keep Awake submenu
         let awakeItem = NSMenuItem(title: "Keep Awake", action: nil, keyEquivalent: "")
         let awakeSub = NSMenu()
-        for mode in AwakeMode.allCases {
-            let mi = NSMenuItem(title: mode.title, action: #selector(selectKeepAwakeMode(_:)), keyEquivalent: "")
+        let choices: [(String, AwakeMode, AwakeDuration)] = [
+            ("Off", .off, .indefinite),
+            ("Mac · 1h", .mac, .hour1),
+            ("Mac · 2h", .mac, .hour2),
+            ("Display · 1h", .display, .hour1),
+            ("Indefinite", .mac, .indefinite)
+        ]
+        for (idx, choice) in choices.enumerated() {
+            let mi = NSMenuItem(title: choice.0, action: #selector(selectKeepAwakePreset(_:)), keyEquivalent: "")
             mi.target = self
-            mi.representedObject = mode.rawValue
-            mi.state = (keepAwake.mode == mode) ? .on : .off
+            mi.tag = idx
+            let isMatch: Bool = {
+                switch choice.1 {
+                case .off: return keepAwake.mode == .off
+                case .mac: return keepAwake.mode == .mac && keepAwake.duration == choice.2
+                case .display: return keepAwake.mode == .display && keepAwake.duration == choice.2
+                }
+            }()
+            mi.state = isMatch ? .on : .off
             awakeSub.addItem(mi)
         }
         awakeItem.submenu = awakeSub
         menu.addItem(awakeItem)
 
-        let glassItem = NSMenuItem(title: settings.liquidGlassEnabled ? "Switch to Solid Theme" : "Switch to Liquid Glass", action: #selector(toggleLiquidGlass), keyEquivalent: "")
-        glassItem.target = self
-        menu.addItem(glassItem)
+        let pinItem = NSMenuItem(title: "Pin Popover", action: #selector(pinPopoverFromMenu), keyEquivalent: "p")
+        pinItem.target = self
+        pinItem.state = uiState.isPinned ? .on : .off
+        menu.addItem(pinItem)
 
-        menu.addItem(.separator())
+        let copyItem = NSMenuItem(title: "Copy One-Line Status", action: #selector(copyOneLineStatus), keyEquivalent: "")
+        copyItem.target = self
+        menu.addItem(copyItem)
 
-        let settingsItem = NSMenuItem(title: "Open macOS Battery Settings…", action: #selector(openMacOSBatterySettings), keyEquivalent: "")
-        settingsItem.target = self
-        menu.addItem(settingsItem)
-
-        let refreshItem = NSMenuItem(title: "Refresh Now", action: #selector(refreshAction), keyEquivalent: "r")
-        refreshItem.target = self
-        menu.addItem(refreshItem)
+        let updateItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdatesFromMenu), keyEquivalent: "")
+        updateItem.target = self
+        menu.addItem(updateItem)
 
         menu.addItem(.separator())
 
@@ -372,24 +391,46 @@ final class MenuBarPanelController: NSObject {
         statusItem.menu = nil
     }
 
-    @objc private func selectKeepAwakeMode(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let mode = AwakeMode(rawValue: raw) else { return }
-        keepAwake.setMode(mode)
-    }
-
-    @objc private func toggleLiquidGlass() {
-        settings.liquidGlassEnabled.toggle()
-    }
-
-    @objc private func openMacOSBatterySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.Battery-Settings.extension") {
-            NSWorkspace.shared.open(url)
+    @objc private func selectKeepAwakePreset(_ sender: NSMenuItem) {
+        switch sender.tag {
+        case 0:
+            keepAwake.setMode(.off)
+        case 1:
+            keepAwake.setDuration(.hour1)
+            keepAwake.setMode(.mac)
+        case 2:
+            keepAwake.setDuration(.hour2)
+            keepAwake.setMode(.mac)
+        case 3:
+            keepAwake.setDuration(.hour1)
+            keepAwake.setMode(.display)
+        case 4:
+            keepAwake.setDuration(.indefinite)
+            keepAwake.setMode(.mac)
+        default:
+            break
         }
     }
 
-    @objc private func refreshAction() {
-        onRefresh()
+    @objc private func pinPopoverFromMenu() {
+        togglePin()
+    }
+
+    @objc private func copyOneLineStatus() {
+        let s = monitor.snapshot
+        let wVal = s.isPluggedIn ? s.batteryPowerW : -(s.smcSystemPowerW.map { s.batteryPowerW < -0.15 ? abs(s.batteryPowerW) : $0 } ?? abs(s.batteryPowerW))
+        let wStr = abs(wVal) < 0.15 ? "0.0W" : (wVal > 0 ? String(format: "+%.1fW", wVal) : String(format: "−%.1fW", abs(wVal)))
+        let tempPart = s.effectiveTemperatureC.map { " · \(settings.tempUnit.format($0, decimals: 1))" } ?? ""
+        let estPart = s.effectiveTimeEstimateText(mode: settings.timeEstimateMode).map { " · \($0)" } ?? ""
+        let line = s.hasBattery
+            ? "\(s.percent)% (\(s.statusLabel)) · \(wStr)\(tempPart)\(estPart)"
+            : "\(s.statusLabel) · \(wStr)"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(line, forType: .string)
+    }
+
+    @objc private func checkForUpdatesFromMenu() {
+        sparkleUpdater.checkForUpdates()
     }
 
     @objc private func quitApp() {
@@ -473,13 +514,13 @@ final class MenuBarPanelController: NSObject {
 
         uiState.popoverVisible = true
         monitor.setPopoverOpen(true)
-        processEnergy.start()
         if settings.selectedTab == .devices {
             peripherals.start()
             localSync.startBrowsing()
         }
         if settings.selectedTab == .power {
             hardwareContext.refresh()
+            processEnergy.start()
         }
         if uiState.sleepBlockersExpanded {
             keepAwake.refreshSleepBlockers()
@@ -530,6 +571,16 @@ final class MenuBarPanelController: NSObject {
                 case "4": self.settings.selectedTab = .power; return nil
                 case "5": self.settings.selectedTab = .settings; return nil
                 case "r": self.onRefresh(); return nil
+                case "p": self.togglePin(); return nil
+                case "k":
+                    let next: AwakeMode
+                    switch self.keepAwake.mode {
+                    case .off: next = .mac
+                    case .mac: next = .display
+                    case .display: next = .off
+                    }
+                    self.keepAwake.setMode(next)
+                    return nil
                 default: break
                 }
             }

@@ -60,14 +60,16 @@ private struct PlugHUDView: View {
 final class PlugHUDController {
     private let settings: AppSettings
     private let accessibility: AccessibilityMonitor
+    private let notchHUD: NotchHUDController
     private var lastPluggedIn: Bool?
     private var pendingWorkItem: DispatchWorkItem?
     private var dismissWorkItem: DispatchWorkItem?
     private var panel: NSPanel?
 
-    init(settings: AppSettings, accessibility: AccessibilityMonitor) {
+    init(settings: AppSettings, accessibility: AccessibilityMonitor, notchHUD: NotchHUDController) {
         self.settings = settings
         self.accessibility = accessibility
+        self.notchHUD = notchHUD
     }
 
     func observe(snapshot: BatterySnapshot) {
@@ -139,22 +141,34 @@ final class PlugHUDController {
 
         if pluggedIn {
             let phase = snapshot.chargePhase?.rawValue ?? (snapshot.isCharging ? "Charging" : "Connected")
+            let shortPhase = phase == "Fast Charge" ? "Fast" : (phase == "On Hold" ? "On Hold" : phase)
             if let adapter = snapshot.adapter, adapter.watts > 0 {
-                text = "\(adapter.watts)W USB-PD · \(phase)"
+                text = "\(adapter.watts)W · \(shortPhase)"
             } else {
-                text = "Plugged In · \(phase)"
+                text = shortPhase
             }
             icon = snapshot.isCharging && snapshot.batteryPowerW > 0.15 ? "bolt.fill" : "powerplug.fill"
             accent = snapshot.isCharging && snapshot.batteryPowerW > 0.15 ? .green : VoltPalette.onHoldAmber
         } else {
             if let est = snapshot.effectiveTimeEstimateText(mode: settings.timeEstimateMode) {
                 let short = est.replacingOccurrences(of: " remaining", with: "")
-                text = "On Battery · ~\(short)"
+                text = "~\(short)"
             } else {
-                text = "On Battery · \(snapshot.percent)%"
+                text = "\(snapshot.percent)%"
             }
             icon = snapshot.percent <= 20 ? "battery.25percent" : "battery.75percent"
             accent = snapshot.percent <= 20 ? .orange : VoltPalette.fullTeal
+        }
+
+        if settings.hudStyle == .notch {
+            notchHUD.show(.compact(
+                id: pluggedIn ? "vb.plug.in" : "vb.plug.out",
+                icon: icon,
+                accent: accent,
+                rightText: text,
+                duration: 2.5
+            ))
+            return
         }
 
         let view = PlugHUDView(icon: icon, text: text, accent: accent) { [weak self] in

@@ -7,6 +7,7 @@ final class AlertManager {
     private var unplugLatched = false
     private var lowLatched = false
     private var heatLatched = false
+    private var clamshellHeatLatched = false
     private var lowTimeLatched = false
     private var unusualDrainLatched = false
     private var criticalLatched = false
@@ -16,17 +17,20 @@ final class AlertManager {
     private let settings: AppSettings
     private let hudController: FloatingHUDController
     private let criticalController: CriticalAlertController
+    private let notchHUD: NotchHUDController
     private let webhooks: WebhookManager
 
     init(
         settings: AppSettings,
         hudController: FloatingHUDController,
         criticalController: CriticalAlertController,
+        notchHUD: NotchHUDController,
         webhooks: WebhookManager
     ) {
         self.settings = settings
         self.hudController = hudController
         self.criticalController = criticalController
+        self.notchHUD = notchHUD
         self.webhooks = webhooks
     }
 
@@ -41,18 +45,29 @@ final class AlertManager {
 
         if snapshot.isPluggedIn {
             criticalController.dismiss()
+            notchHUD.dismissCriticalIfShowing()
         }
 
         // 1. Unplug reminder
         if settings.unplugReminderEnabled && snapshot.isPluggedIn && snapshot.percent >= settings.unplugTargetPercent {
             if !unplugLatched {
                 unplugLatched = true
+                if settings.hudStyle == .notch && settings.floatingHudAlertsEnabled {
+                    notchHUD.show(.compact(
+                        id: "vb.unplug",
+                        icon: "powerplug.fill",
+                        accent: .green,
+                        rightText: "\(snapshot.percent)% Reached",
+                        duration: 3.5
+                    ))
+                }
                 post(
                     id: "vb.unplug",
                     title: "Unplug Reminder — \(snapshot.percent)%",
                     body: "Your Mac reached your \(settings.unplugTargetPercent)% charge target.",
                     hudIcon: "powerplug.fill",
-                    hudAccent: .green
+                    hudAccent: .green,
+                    skipNotch: true
                 )
                 webhooks.fire(event: .unplugTargetReached, snapshot: snapshot, enabledGlobally: settings.webhooksEnabled)
             }
@@ -103,6 +118,42 @@ final class AlertManager {
             }
         } else if let temp = snapshot.effectiveTemperatureC, temp <= settings.heatThresholdC - 3.0 {
             heatLatched = false
+        }
+
+        // 3b. Clamshell Heat Guard (public AppleClamshellState from IOPMrootDomain)
+        if settings.clamshellHeatGuardEnabled && snapshot.isClamshellClosed && snapshot.isPluggedIn {
+            let tempHot = (snapshot.effectiveTemperatureC ?? 0) >= 39.0
+            let thermalHigh = snapshot.thermalState == .serious || snapshot.thermalState == .critical
+            if tempHot || thermalHigh {
+                if !clamshellHeatLatched {
+                    clamshellHeatLatched = true
+                    let tempLabel = snapshot.effectiveTemperatureC.map { settings.tempUnit.format($0, decimals: 1) } ?? VoltPalette.thermalStateLabel(snapshot.thermalState)
+                    let msg = "Clamshell warm (\(tempLabel)) — open lid for airflow"
+                    if settings.hudStyle == .notch {
+                        notchHUD.show(.alert(
+                            id: "vb.clamshell",
+                            title: "Clamshell Heat Guard",
+                            subtitle: msg,
+                            pillText: tempLabel,
+                            icon: "laptopcomputer.trianglebadge.exclamationmark",
+                            accent: VoltPalette.coralRed,
+                            duration: 5.0
+                        ))
+                    }
+                    post(
+                        id: "vb.clamshell",
+                        title: "Clamshell Heat Guard",
+                        body: msg,
+                        hudIcon: "laptopcomputer.trianglebadge.exclamationmark",
+                        hudAccent: VoltPalette.coralRed,
+                        skipNotch: true
+                    )
+                }
+            } else if (snapshot.effectiveTemperatureC ?? 0) < 36.0 && !thermalHigh {
+                clamshellHeatLatched = false
+            }
+        } else {
+            clamshellHeatLatched = false
         }
 
         // 4. Predictive minutes-left alert
@@ -161,7 +212,11 @@ final class AlertManager {
             if !criticalLatched {
                 criticalLatched = true
                 let mins = snapshot.effectiveTimeEstimateMinutes(mode: settings.timeEstimateMode)
-                criticalController.show(percent: snapshot.percent, minutesLeft: mins)
+                if settings.hudStyle == .notch {
+                    notchHUD.show(.critical(percent: snapshot.percent, minutesLeft: mins))
+                } else {
+                    criticalController.show(percent: snapshot.percent, minutesLeft: mins)
+                }
             }
         } else if snapshot.isPluggedIn || snapshot.percent > settings.criticalAlertThreshold + 5 {
             criticalLatched = false
@@ -174,12 +229,22 @@ final class AlertManager {
                     if !milestoneLatched.contains(m.id) {
                         milestoneLatched.insert(m.id)
                         if m.playSound { NSSound(named: NSSound.Name("Tink"))?.play() }
+                        if settings.hudStyle == .notch && settings.floatingHudAlertsEnabled {
+                            notchHUD.show(.compact(
+                                id: "vb.milestone.\(m.id.uuidString)",
+                                icon: "flag.checkered",
+                                accent: .green,
+                                rightText: "\(snapshot.percent)% Milestone",
+                                duration: 3.5
+                            ))
+                        }
                         post(
                             id: "vb.milestone.\(m.id.uuidString)",
                             title: "Milestone Reached — \(snapshot.percent)%",
                             body: "Your Mac charged up to your \(m.percent)% milestone.",
                             hudIcon: "flag.checkered",
-                            hudAccent: .green
+                            hudAccent: .green,
+                            skipNotch: true
                         )
                     }
                 } else if !snapshot.isPluggedIn || snapshot.percent <= m.percent - 5 {
@@ -190,12 +255,22 @@ final class AlertManager {
                     if !milestoneLatched.contains(m.id) {
                         milestoneLatched.insert(m.id)
                         if m.playSound { NSSound(named: NSSound.Name("Tink"))?.play() }
+                        if settings.hudStyle == .notch && settings.floatingHudAlertsEnabled {
+                            notchHUD.show(.compact(
+                                id: "vb.milestone.\(m.id.uuidString)",
+                                icon: "flag.fill",
+                                accent: .orange,
+                                rightText: "\(snapshot.percent)% Left",
+                                duration: 3.5
+                            ))
+                        }
                         post(
                             id: "vb.milestone.\(m.id.uuidString)",
                             title: "Milestone Reached — \(snapshot.percent)%",
                             body: "Your Mac dropped to your \(m.percent)% milestone.",
                             hudIcon: "flag.fill",
-                            hudAccent: .orange
+                            hudAccent: .orange,
+                            skipNotch: true
                         )
                     }
                 } else if snapshot.isPluggedIn || snapshot.percent >= m.percent + 5 {
@@ -249,9 +324,23 @@ final class AlertManager {
         )
     }
 
-    private func post(id: String, title: String, body: String, hudIcon: String, hudAccent: Color) {
+    private func post(id: String, title: String, body: String, hudIcon: String, hudAccent: Color, skipNotch: Bool = false) {
         if settings.floatingHudAlertsEnabled {
-            hudController.show(title: title, body: body, icon: hudIcon, accent: hudAccent)
+            if settings.hudStyle == .notch {
+                if !skipNotch {
+                    notchHUD.show(.alert(
+                        id: id,
+                        title: title,
+                        subtitle: body,
+                        pillText: nil,
+                        icon: hudIcon,
+                        accent: hudAccent,
+                        duration: 4.5
+                    ))
+                }
+            } else {
+                hudController.show(title: title, body: body, icon: hudIcon, accent: hudAccent)
+            }
         }
         guard Bundle.main.bundleIdentifier != nil else { return }
         requestAuthorizationIfNeeded()

@@ -100,6 +100,7 @@ private struct AirPodsHUDView: View {
 /// ONLY when an AirPods/Beats/Apple audio device connects. Zero continuous background BLE scanning.
 final class AirPodsConnectHUD: NSObject, CBCentralManagerDelegate {
     private let settings: AppSettings
+    private let notchHUD: NotchHUDController
     private var btNotification: IOBluetoothUserNotification?
     private var central: CBCentralManager?
     private var scanTimeoutItem: DispatchWorkItem?
@@ -110,8 +111,9 @@ final class AirPodsConnectHUD: NSObject, CBCentralManagerDelegate {
     private var hudPanel: NSPanel?
     private var dismissItem: DispatchWorkItem?
 
-    init(settings: AppSettings) {
+    init(settings: AppSettings, notchHUD: NotchHUDController) {
         self.settings = settings
+        self.notchHUD = notchHUD
         super.init()
         setEnabled(settings.airpodsConnectHudEnabled)
     }
@@ -188,6 +190,10 @@ final class AirPodsConnectHUD: NSObject, CBCentralManagerDelegate {
     }
 
     private func showHUD(device: PeripheralDevice) {
+        if settings.hudStyle == .notch {
+            notchHUD.show(.airPods(device: device))
+            return
+        }
         dismissItem?.cancel()
         hudPanel?.orderOut(nil)
 
