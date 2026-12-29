@@ -1,6 +1,6 @@
 cask "voltbar" do
   version "1.9.0"
-  sha256 "1900a4e605150cdfef1c5388b16291a4864ec8d21341ef28adad4f2b488fe15e"
+  sha256 "b6fdc57cb614973a5657352dce27cb7f07d8982619f6bdab90e0b939f69f86ea"
 
   url "https://github.com/Fawzan1509/VoltBar/releases/download/v#{version}/VoltBar-v#{version}-arm64.dmg"
   name "VoltBar"

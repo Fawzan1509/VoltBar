@@ -161,11 +161,34 @@ final class PlugHUDController {
         }
 
         if settings.hudStyle == .notch {
+            let leftPct = "\(snapshot.percent)%"
+            let rightMain: String
+            let rightAcc: String?
+            if pluggedIn {
+                let phase = snapshot.chargePhase?.rawValue ?? (snapshot.isCharging ? "Charging" : "AC")
+                let shortPhase = phase == "Fast Charge" ? "Fast" : (phase == "On Hold" ? "Hold" : (phase == "Charging" ? "Charge" : phase))
+                if let adapter = snapshot.adapter, adapter.watts > 0 {
+                    rightMain = "\(adapter.watts)W"
+                    rightAcc = shortPhase
+                } else {
+                    rightMain = shortPhase
+                    rightAcc = nil
+                }
+            } else {
+                if let est = snapshot.effectiveTimeEstimateText(mode: settings.timeEstimateMode) {
+                    rightMain = "~\(est.replacingOccurrences(of: " remaining", with: ""))"
+                } else {
+                    rightMain = "Battery"
+                }
+                rightAcc = nil
+            }
             notchHUD.show(.compact(
                 id: pluggedIn ? "vb.plug.in" : "vb.plug.out",
                 icon: icon,
                 accent: accent,
-                rightText: text,
+                leftText: leftPct,
+                rightText: rightMain,
+                rightAccentText: rightAcc,
                 duration: 2.5
             ))
             return

@@ -270,16 +270,24 @@ enum ScreenshotRenderer {
             screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982),
             visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 944),
             hasNotch: true,
-            notchWidth: 184,
+            notchWidth: 185,
             notchHeight: 38,
-            hostWidth: 460,
-            hostHeight: 74
+            hostWidth: 480,
+            hostHeight: 82
         )
-        compactModel.event = .compact(id: "shot.plug", icon: "bolt.fill", accent: .green, rightText: "96W · Fast", duration: 3.0)
+        compactModel.event = .compact(
+            id: "shot.plug",
+            icon: "bolt.fill",
+            accent: .green,
+            leftText: "80%",
+            rightText: "96W",
+            rightAccentText: "Fast",
+            duration: 3.0
+        )
         compactModel.isExpanded = true
         compactModel.contentVisible = true
         let compactView = NotchIslandView(model: compactModel, onHoverChanged: { _ in }, onDismiss: {})
-            .background(Color(red: 0.12, green: 0.16, blue: 0.24))
+            .background(Color(red: 0.14, green: 0.18, blue: 0.28))
         if !savePNG(view: compactView, to: outURL.appendingPathComponent("notch-hud-compact.png")) {
             allOK = false
         }
@@ -290,16 +298,16 @@ enum ScreenshotRenderer {
             screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982),
             visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 944),
             hasNotch: true,
-            notchWidth: 184,
+            notchWidth: 185,
             notchHeight: 38,
-            hostWidth: 460,
-            hostHeight: 138
+            hostWidth: 480,
+            hostHeight: 152
         )
         expandedModel.event = .airPods(device: airPods)
         expandedModel.isExpanded = true
         expandedModel.contentVisible = true
         let expandedView = NotchIslandView(model: expandedModel, onHoverChanged: { _ in }, onDismiss: {})
-            .background(Color(red: 0.12, green: 0.16, blue: 0.24))
+            .background(Color(red: 0.14, green: 0.18, blue: 0.28))
         if !savePNG(view: expandedView, to: outURL.appendingPathComponent("notch-hud-expanded.png")) {
             allOK = false
         }

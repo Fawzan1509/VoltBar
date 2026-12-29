@@ -57,7 +57,9 @@ final class AlertManager {
                         id: "vb.unplug",
                         icon: "powerplug.fill",
                         accent: .green,
-                        rightText: "\(snapshot.percent)% Reached",
+                        leftText: "\(snapshot.percent)%",
+                        rightText: "Target",
+                        rightAccentText: "Hit",
                         duration: 3.5
                     ))
                 }
@@ -234,7 +236,9 @@ final class AlertManager {
                                 id: "vb.milestone.\(m.id.uuidString)",
                                 icon: "flag.checkered",
                                 accent: .green,
-                                rightText: "\(snapshot.percent)% Milestone",
+                                leftText: "\(snapshot.percent)%",
+                                rightText: "Goal",
+                                rightAccentText: "Hit",
                                 duration: 3.5
                             ))
                         }
@@ -260,7 +264,9 @@ final class AlertManager {
                                 id: "vb.milestone.\(m.id.uuidString)",
                                 icon: "flag.fill",
                                 accent: .orange,
-                                rightText: "\(snapshot.percent)% Left",
+                                leftText: "\(snapshot.percent)%",
+                                rightText: "Limit",
+                                rightAccentText: "Low",
                                 duration: 3.5
                             ))
                         }

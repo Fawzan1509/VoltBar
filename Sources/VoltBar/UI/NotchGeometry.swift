@@ -24,8 +24,12 @@ struct NotchMetrics: Equatable {
 
 /// Computes exact MacBook hardware notch bounds using strictly public `NSScreen` APIs.
 enum NotchGeometry {
-    static let maxHostWidth: CGFloat = 460
-    static let maxHostHeight: CGFloat = 176
+    static let horizontalShadowPadding: CGFloat = 44
+    static let bottomShadowPadding: CGFloat = 34
+    static let maxIslandWidth: CGFloat = 392
+    static let maxIslandHeight: CGFloat = 132
+    static let maxHostWidth: CGFloat = maxIslandWidth + horizontalShadowPadding * 2 // 480 pt
+    static let maxHostHeight: CGFloat = maxIslandHeight + bottomShadowPadding // 166 pt
     static let fallbackNotchWidth: CGFloat = 185
 
     static func resolve() -> NotchMetrics {
@@ -48,7 +52,7 @@ enum NotchGeometry {
                 hasNotch: true,
                 notchWidth: computedWidth,
                 notchHeight: topInset,
-                hostWidth: min(maxHostWidth, frame.width),
+                hostWidth: min(max(maxHostWidth, computedWidth + 240), frame.width),
                 hostHeight: maxHostHeight
             )
         }
@@ -58,7 +62,7 @@ enum NotchGeometry {
             screenFrame: frame,
             visibleFrame: visible,
             hasNotch: false,
-            notchWidth: 120,
+            notchWidth: 112,
             notchHeight: 0,
             hostWidth: min(maxHostWidth, frame.width),
             hostHeight: maxHostHeight

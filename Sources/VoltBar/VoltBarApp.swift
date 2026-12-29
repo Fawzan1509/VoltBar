@@ -126,7 +126,9 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
                         id: "vb.keepawake",
                         icon: mode.systemImage,
                         accent: mode == .off ? .secondary : VoltPalette.onHoldAmber,
-                        rightText: mode == .off ? "Sleep Normal" : "Awake · \(mode.title)",
+                        leftText: mode == .off ? "Sleep" : "Awake",
+                        rightText: mode == .off ? "Normal" : mode.title,
+                        rightAccentText: nil,
                         duration: 2.5
                     ))
                 }
