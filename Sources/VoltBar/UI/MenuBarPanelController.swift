@@ -12,10 +12,15 @@ final class MenuBarPanelController: NSObject {
     private let panel: MenuBarPanel
     private let settings: AppSettings
     private let uiState: UIState
+    private let accessibility: AccessibilityMonitor
     private let monitor: BatteryMonitor
     private let history: HistoryStore
     private let healthLog: HealthLogStore
     private let adapterProfiles: AdapterProfileStore
+    private let webhooks: WebhookManager
+    private let hardwareContext: HardwareContextMonitor
+    private let sessionApps: SessionAppTracker
+    private let localSync: LocalSyncManager
     private let sleepTracker: SleepDrainTracker
     private let peripherals: PeripheralMonitor
     private let processEnergy: ProcessEnergyMonitor
@@ -26,16 +31,22 @@ final class MenuBarPanelController: NSObject {
     private var cancellables = Set<AnyCancellable>()
     private var eventMonitor: Any?
     private var localKeyMonitor: Any?
-    private let panelWidth: CGFloat = 356
-    private let panelHeight: CGFloat = 532
+    private var screenObserver: NSObjectProtocol?
+    private let panelWidth: CGFloat = VoltBarMetrics.panelWidth
+    private let panelHeight: CGFloat = VoltBarMetrics.panelHeight
 
     init(
         settings: AppSettings,
         uiState: UIState,
+        accessibility: AccessibilityMonitor,
         monitor: BatteryMonitor,
         history: HistoryStore,
         healthLog: HealthLogStore,
         adapterProfiles: AdapterProfileStore,
+        webhooks: WebhookManager,
+        hardwareContext: HardwareContextMonitor,
+        sessionApps: SessionAppTracker,
+        localSync: LocalSyncManager,
         sleepTracker: SleepDrainTracker,
         peripherals: PeripheralMonitor,
         processEnergy: ProcessEnergyMonitor,
@@ -44,10 +55,15 @@ final class MenuBarPanelController: NSObject {
     ) {
         self.settings = settings
         self.uiState = uiState
+        self.accessibility = accessibility
         self.monitor = monitor
         self.history = history
         self.healthLog = healthLog
         self.adapterProfiles = adapterProfiles
+        self.webhooks = webhooks
+        self.hardwareContext = hardwareContext
+        self.sessionApps = sessionApps
+        self.localSync = localSync
         self.sleepTracker = sleepTracker
         self.peripherals = peripherals
         self.processEnergy = processEnergy
@@ -67,6 +83,19 @@ final class MenuBarPanelController: NSObject {
         configureStatusItem()
         configureHotKey()
         bindUpdates()
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.ensurePanelOnScreen()
+        }
+    }
+
+    deinit {
+        if let obs = screenObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
     }
 
     private func configurePanel() {
@@ -86,10 +115,15 @@ final class MenuBarPanelController: NSObject {
         )
         .environmentObject(settings)
         .environmentObject(uiState)
+        .environmentObject(accessibility)
         .environmentObject(monitor)
         .environmentObject(history)
         .environmentObject(healthLog)
         .environmentObject(adapterProfiles)
+        .environmentObject(webhooks)
+        .environmentObject(hardwareContext)
+        .environmentObject(sessionApps)
+        .environmentObject(localSync)
         .environmentObject(sleepTracker)
         .environmentObject(peripherals)
         .environmentObject(processEnergy)
@@ -209,7 +243,10 @@ final class MenuBarPanelController: NSObject {
         let icon = MenuBarIconRenderer.render(
             style: settings.menuBarIconStyle,
             snapshot: snap,
-            menuBarMode: mode
+            menuBarMode: mode,
+            sparklineWatts: settings.menuBarIconStyle == .sparkline
+                ? history.recentSparklineWatts(currentW: snap.smcSystemPowerW ?? abs(snap.batteryPowerW))
+                : []
         )
         let watts = snap.smcSystemPowerW ?? abs(snap.batteryPowerW)
         let gap = "\u{2009}" // subtle ~4 pt optical gap beside the 18 pt template icon
@@ -363,18 +400,35 @@ final class MenuBarPanelController: NSObject {
         }
     }
 
+    private func clampedOrigin(for desired: NSPoint, on screen: NSScreen?) -> NSPoint {
+        let targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visibleFrame = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let pad = VoltBarMetrics.screenEdgeMargin
+        let x = max(visibleFrame.minX + pad, min(desired.x, visibleFrame.maxX - panelWidth - pad))
+        let y = max(visibleFrame.minY + pad, min(desired.y, visibleFrame.maxY - panelHeight - pad))
+        return NSPoint(x: x, y: y)
+    }
+
     private func anchoredOrigin() -> NSPoint {
         guard let button = statusItem.button,
               let btnWindow = button.window else {
-            return NSPoint(x: 200, y: 400)
+            return clampedOrigin(for: NSPoint(x: 200, y: 400), on: nil)
         }
         let btnFrame = btnWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        let screen = btnWindow.screen ?? NSScreen.main ?? NSScreen.screens.first
-        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        var originX = btnFrame.midX - panelWidth / 2.0
-        originX = max(visibleFrame.minX + 10, min(originX, visibleFrame.maxX - panelWidth - 10))
-        let originY = btnFrame.minY - panelHeight - 6
-        return NSPoint(x: originX, y: originY)
+        let desired = NSPoint(x: btnFrame.midX - panelWidth / 2.0, y: btnFrame.minY - panelHeight - 6)
+        return clampedOrigin(for: desired, on: btnWindow.screen)
+    }
+
+    private func ensurePanelOnScreen() {
+        guard panel.isVisible else { return }
+        if !uiState.isPinned {
+            let origin = anchoredOrigin()
+            panel.setFrameOrigin(origin)
+        } else {
+            let current = panel.frame.origin
+            let screen = NSScreen.screens.first { $0.frame.intersects(panel.frame) } ?? NSScreen.main
+            panel.setFrameOrigin(clampedOrigin(for: current, on: screen))
+        }
     }
 
     func togglePin() {
@@ -418,6 +472,10 @@ final class MenuBarPanelController: NSObject {
         processEnergy.start()
         if settings.selectedTab == .devices {
             peripherals.start()
+            localSync.startBrowsing()
+        }
+        if settings.selectedTab == .power {
+            hardwareContext.refresh()
         }
         if uiState.sleepBlockersExpanded {
             keepAwake.refreshSleepBlockers()
@@ -431,6 +489,7 @@ final class MenuBarPanelController: NSObject {
         monitor.setPopoverOpen(false)
         processEnergy.stop()
         peripherals.stop()
+        localSync.stopBrowsing()
         uiState.hoveredTab = nil
         uiState.hoveredControl = nil
         uiState.scrubbedSampleID = nil

@@ -33,7 +33,7 @@ private struct HUDAlertView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .background {
-                if settings.liquidGlassEnabled {
+                if settings.liquidGlassEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
                     NativeGlassBackground(
                         cornerRadius: 22,
                         variant: settings.liquidGlassVariant,
@@ -43,10 +43,7 @@ private struct HUDAlertView: View {
                         interactive: false
                     )
                 } else {
-                    let bg = colorScheme == .dark
-                        ? Color(nsColor: NSColor(calibratedWhite: 0.14, alpha: 1.0))
-                        : Color(nsColor: NSColor(calibratedWhite: 0.97, alpha: 1.0))
-                    Capsule().fill(bg)
+                    Capsule().fill(Color(nsColor: .windowBackgroundColor))
                 }
             }
             .overlay {

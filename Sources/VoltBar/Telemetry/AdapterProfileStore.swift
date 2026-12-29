@@ -91,6 +91,14 @@ final class AdapterProfileStore: ObservableObject {
         save()
     }
 
+    func replaceProfiles(_ incoming: [AdapterProfile]) {
+        var byID: [String: AdapterProfile] = [:]
+        for p in incoming { byID[p.id] = p }
+        for p in profiles { byID[p.id] = p }
+        profiles = byID.values.sorted { $0.lastUsed > $1.lastUsed }
+        save()
+    }
+
     private static func profileID(for adapter: PowerAdapterInfo) -> String {
         let parts = [
             adapter.manufacturer ?? "",

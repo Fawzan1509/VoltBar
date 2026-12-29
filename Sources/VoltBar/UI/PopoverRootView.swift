@@ -4,8 +4,11 @@ import SwiftUI
 struct PopoverRootView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var uiState: UIState
+    @EnvironmentObject private var accessibility: AccessibilityMonitor
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var peripherals: PeripheralMonitor
+    @EnvironmentObject private var hardwareContext: HardwareContextMonitor
+    @EnvironmentObject private var localSync: LocalSyncManager
     @EnvironmentObject private var keepAwake: KeepAwakeManager
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -84,8 +87,13 @@ struct PopoverRootView: View {
         .onChange(of: settings.selectedTab) { _, newTab in
             if newTab == .devices {
                 peripherals.start()
+                localSync.startBrowsing()
             } else {
                 peripherals.stop()
+                localSync.stopBrowsing()
+            }
+            if newTab == .power {
+                hardwareContext.refresh()
             }
         }
     }
@@ -146,7 +154,9 @@ struct PopoverRootView: View {
             }
             .buttonStyle(.plain)
             .onHover { uiState.hoveredControl = $0 ? "hdr.glass" : (uiState.hoveredControl == "hdr.glass" ? nil : uiState.hoveredControl) }
-            .help("Toggle Liquid Glass theme")
+            .help(settings.liquidGlassEnabled ? "Switch to Solid Theme" : "Switch to Liquid Glass Theme")
+            .accessibilityLabel("Theme Style")
+            .accessibilityValue(settings.liquidGlassEnabled ? "Liquid Glass" : "Solid")
 
             Button(action: onTogglePin) {
                 let hovered = uiState.hoveredControl == "hdr.pin"
@@ -170,6 +180,7 @@ struct PopoverRootView: View {
             .buttonStyle(.plain)
             .onHover { uiState.hoveredControl = $0 ? "hdr.pin" : (uiState.hoveredControl == "hdr.pin" ? nil : uiState.hoveredControl) }
             .help(uiState.isPinned ? "Unpin and re-dock window" : "Pin window floating on screen")
+            .accessibilityLabel(uiState.isPinned ? "Unpin Window" : "Pin Window")
 
             Button(action: onRefresh) {
                 let hovered = uiState.hoveredControl == "hdr.refresh"
@@ -185,7 +196,8 @@ struct PopoverRootView: View {
             }
             .buttonStyle(.plain)
             .onHover { uiState.hoveredControl = $0 ? "hdr.refresh" : (uiState.hoveredControl == "hdr.refresh" ? nil : uiState.hoveredControl) }
-            .help("Refresh readings")
+            .help("Refresh Telemetry (⌘R)")
+            .accessibilityLabel("Refresh Telemetry")
         }
     }
 
@@ -220,8 +232,8 @@ struct PopoverRootView: View {
                                 ? (colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.68))
                                 : (colorScheme == .dark ? Color.white.opacity(0.13) : Color.white)
                             let shadowColor = Color.black.opacity(colorScheme == .dark ? 0.22 : 0.08)
-                            let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            if reduceMotion {
+                            let shape = RoundedRectangle(cornerRadius: VoltBarMetrics.innerRadius, style: .continuous)
+                            if reduceMotion || accessibility.reduceMotion {
                                 shape.fill(fillColor)
                                     .shadow(color: shadowColor, radius: 3, y: 1)
                             } else {
@@ -230,13 +242,14 @@ struct PopoverRootView: View {
                                     .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
                             }
                         } else if isHovered {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            RoundedRectangle(cornerRadius: VoltBarMetrics.innerRadius, style: .continuous)
                                 .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
                         }
                     }
-                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: VoltBarMetrics.innerRadius, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(tab.title)
                 .onHover { hovering in
                     if hovering {
                         uiState.hoveredTab = tab
@@ -247,9 +260,9 @@ struct PopoverRootView: View {
             }
         }
         .frame(height: 42)
-        .padding(3)
+        .padding(VoltBarMetrics.tabBarInset)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: VoltBarMetrics.cardRadius, style: .continuous)
                 .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.055))
         )
     }

@@ -46,6 +46,9 @@ private struct PowerSourceSplit {
 
 struct HistoryTab: View {
     @EnvironmentObject private var history: HistoryStore
+    @EnvironmentObject private var monitor: BatteryMonitor
+    @EnvironmentObject private var sleepTracker: SleepDrainTracker
+    @EnvironmentObject private var sessionApps: SessionAppTracker
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var uiState: UIState
     @Environment(\.colorScheme) private var colorScheme
@@ -53,8 +56,26 @@ struct HistoryTab: View {
     @Namespace private var rangeNamespace
     @Namespace private var metricNamespace
 
+    private var unplugSummary: UnpluggedSessionSummary? {
+        guard settings.historyRangeHours == -1 else { return nil }
+        return history.sinceLastUnplug(
+            isCurrentlyPluggedIn: monitor.snapshot.isPluggedIn,
+            sleepSessions: sleepTracker.sessions
+        )
+    }
+
     private var samples: [HistorySample] {
-        history.filtered(hours: settings.historyRangeHours)
+        if settings.historyRangeHours == -1 {
+            return unplugSummary?.samples ?? []
+        }
+        return history.filtered(hours: settings.historyRangeHours)
+    }
+
+    private var drainInsight: DrainInsight? {
+        history.drainInsight(
+            isPluggedIn: monitor.snapshot.isPluggedIn,
+            livePowerW: monitor.snapshot.batteryPowerW
+        )
     }
 
     private var scrubbedSample: HistorySample? {
@@ -109,19 +130,35 @@ struct HistoryTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
-            HStack {
-                Text("Battery Timeline")
+            if let insight = drainInsight {
+                insightBanner(insight)
+            }
+
+            HStack(spacing: 6) {
+                Text("Timeline")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 pillSwitcher(
-                    items: [(1, "1h"), (6, "6h"), (24, "24h"), (24 * 7, "7d")],
+                    items: [(1, "1h"), (6, "6h"), (24, "24h"), (24 * 7, "7d"), (-1, "Unplug")],
                     selected: settings.historyRangeHours,
                     idPrefix: "hrng"
                 ) { newVal in
                     settings.historyRangeHours = newVal
                     uiState.scrubbedSampleID = nil
                 }
-                .frame(width: 148)
+                .frame(width: 214)
+            }
+
+            if let summary = unplugSummary, summary.isCompleted {
+                HStack(spacing: 5) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Text("Last Unplugged Session")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 2)
             }
 
             // Multi-metric picker
@@ -137,16 +174,28 @@ struct HistoryTab: View {
 
             VoltCard(cornerRadius: 14, padding: 12) {
                 if samples.count < 2 {
-                    VStack(spacing: 6) {
-                        Image(systemName: "chart.xyaxis.line")
-                            .font(.system(size: 24))
-                            .foregroundStyle(.secondary)
-                        Text("Collecting samples…")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("VoltBar logs your charge every 5 minutes and on plug changes.")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
+                    VStack(spacing: 8) {
+                        ZStack {
+                            VStack(spacing: 24) {
+                                ForEach(0..<4, id: \.self) { _ in
+                                    Rectangle()
+                                        .fill(Color.primary.opacity(0.08))
+                                        .frame(height: 1)
+                                }
+                            }
+                            VStack(spacing: 6) {
+                                Image(systemName: "chart.xyaxis.line")
+                                    .font(.system(size: 22))
+                                    .foregroundStyle(.secondary)
+                                Text("Collecting samples…")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("Logging started — your trend will appear after 2 samples.")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .padding(.horizontal, 14)
+                        }
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 164)
@@ -181,6 +230,10 @@ struct HistoryTab: View {
                         }
                     }
                 }
+            }
+
+            if let summary = unplugSummary {
+                unplugSummaryStrip(summary)
             }
 
             if !samples.isEmpty {
@@ -639,6 +692,92 @@ struct HistoryTab: View {
                 summaryChip(label: "Min Temp", value: minT.map { settings.tempUnit.format($0, decimals: 1) } ?? "—")
                 summaryChip(label: "Max Temp", value: maxT.map { settings.tempUnit.format($0, decimals: 1) } ?? "—")
                 summaryChip(label: "Avg Temp", value: avgT.map { settings.tempUnit.format($0, decimals: 1) } ?? "—")
+            }
+        }
+    }
+
+    private func insightBanner(_ insight: DrainInsight) -> some View {
+        let color: Color = {
+            switch insight.tone {
+            case .high: return VoltPalette.onHoldAmber
+            case .efficient: return .green
+            case .normal: return .secondary
+            }
+        }()
+        let icon: String = {
+            switch insight.tone {
+            case .high: return "flame.fill"
+            case .efficient: return "leaf.fill"
+            case .normal: return "waveform.path.ecg"
+            }
+        }()
+        return HStack(spacing: 7) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(color)
+            Text(insight.text)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(color.opacity(colorScheme == .dark ? 0.14 : 0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(color.opacity(0.28), lineWidth: 0.75)
+        )
+    }
+
+    private func unplugSummaryStrip(_ summary: UnpluggedSessionSummary) -> some View {
+        let topApps = sessionApps.topApps(limit: 3)
+        return VoltCard(cornerRadius: VoltBarMetrics.cardRadius, padding: 10) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Active / Sleep")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("\(PowerSourceSplit.format(summary.activeSeconds)) / \(PowerSourceSplit.format(summary.sleepSeconds))")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Consumed")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(String(format: "%.1f Wh", summary.energyWh))
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text("Avg Draw")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(String(format: "%.1f W", summary.averageWatts))
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                }
+
+                if !topApps.isEmpty {
+                    Divider().opacity(0.35)
+                    let joined = topApps.map { "\($0.name) (\($0.percent)%)" }.joined(separator: " · ")
+                    HStack(spacing: 5) {
+                        Text("Most active:")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(joined)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.primary.opacity(0.85))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
             }
         }
     }

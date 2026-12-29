@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 import VoltBarCore
 
@@ -5,6 +6,7 @@ struct OverviewTab: View {
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var uiState: UIState
+    @EnvironmentObject private var accessibility: AccessibilityMonitor
     @EnvironmentObject private var sleepTracker: SleepDrainTracker
     @EnvironmentObject private var keepAwake: KeepAwakeManager
     @Environment(\.colorScheme) private var colorScheme
@@ -17,17 +19,115 @@ struct OverviewTab: View {
 
     private var snap: BatterySnapshot { monitor.snapshot }
     private var accent: Color { VoltPalette.batteryAccent(for: snap, colorScheme: colorScheme) }
-    private var captionColor: Color { VoltPalette.secondaryCaption(colorScheme: colorScheme) }
+    private var captionColor: Color { VoltPalette.secondaryCaption(colorScheme: colorScheme, increaseContrast: accessibility.increaseContrast) }
     private var chipAnimation: Animation? {
-        reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0.04)
+        (reduceMotion || accessibility.reduceMotion) ? nil : .snappy(duration: 0.24, extraBounce: 0.04)
     }
 
     var body: some View {
         VStack(spacing: 12) {
+            if !settings.hasCompletedWelcome {
+                welcomeStrip
+            }
             heroCard
             metricsGrid
             ForEach(settings.visibleOrderedOverviewCards) { card in
                 overviewLowerCard(card)
+            }
+        }
+    }
+
+    private var welcomeStrip: some View {
+        VoltCard(cornerRadius: VoltBarMetrics.cardRadius, padding: 11, tint: .accentColor) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("Welcome to VoltBar", systemImage: "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                    Button {
+                        Haptics.alignment()
+                        settings.hasCompletedWelcome = true
+                    } label: {
+                        Text("Done")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background(VoltPalette.selectedChipFill(colorScheme: colorScheme), in: Capsule())
+                            .overlay(Capsule().strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss welcome card")
+                }
+
+                HStack {
+                    Text("Launch at Login")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { settings.launchAtLogin },
+                        set: { enabled in
+                            do {
+                                if enabled { try SMAppService.mainApp.register() }
+                                else { try SMAppService.mainApp.unregister() }
+                                settings.launchAtLogin = enabled
+                            } catch {
+                                settings.loginStatusNote = "Move VoltBar.app to /Applications to enable."
+                            }
+                        }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .controlSize(.mini)
+                }
+
+                HStack {
+                    Text("Smart Alerts")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { settings.unplugReminderEnabled && settings.lowBatteryAlertEnabled && settings.heatAlertEnabled },
+                        set: { on in
+                            settings.unplugReminderEnabled = on
+                            settings.lowBatteryAlertEnabled = on
+                            settings.heatAlertEnabled = on
+                        }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .controlSize(.mini)
+                }
+
+                HStack(spacing: 4) {
+                    ForEach(MenuBarIconStyle.allCases) { style in
+                        let sel = settings.menuBarIconStyle == style
+                        Button {
+                            Haptics.alignment()
+                            settings.menuBarIconStyle = style
+                        } label: {
+                            Text(style.title)
+                                .font(.system(size: 9.5, weight: sel ? .semibold : .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .foregroundStyle(sel ? Color.accentColor : Color.primary)
+                                .background(
+                                    sel ? VoltPalette.selectedChipFill(colorScheme: colorScheme) : Color.primary.opacity(0.06),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .overlay {
+                                    if sel {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1)
+                                    }
+                                }
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
         }
     }
@@ -114,6 +214,25 @@ struct OverviewTab: View {
                         Text("Running on adapter")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(captionColor)
+                    } else if snap.holdReason == .chargeLimit {
+                        Button {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.Battery-Settings.extension") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("Battery Settings…")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                Image(systemName: "arrow.up.forward")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                            }
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.vertical, 1)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open macOS Battery Settings")
+                        .accessibilityLabel("Open macOS Battery Settings")
                     }
 
                     HStack(spacing: 5) {
@@ -368,6 +487,8 @@ struct OverviewTab: View {
         .buttonStyle(.plain)
         .onHover { uiState.hoveredControl = $0 ? id : (uiState.hoveredControl == id ? nil : uiState.hoveredControl) }
         .help(helpText)
+        .accessibilityLabel(title)
+        .accessibilityValue("\(value), \(detail)")
     }
 
     private var powerBudgetCard: some View {

@@ -41,7 +41,9 @@ let package = Package(
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("AppIntents"),
-                .linkedFramework("WidgetKit")
+                .linkedFramework("WidgetKit"),
+                .linkedFramework("Network"),
+                .linkedFramework("IOBluetooth")
             ]
         ),
         .executableTarget(

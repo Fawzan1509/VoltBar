@@ -6,7 +6,8 @@ enum MenuBarIconRenderer {
     static func render(
         style: MenuBarIconStyle,
         snapshot: BatterySnapshot,
-        menuBarMode: MenuBarDisplayMode
+        menuBarMode: MenuBarDisplayMode,
+        sparklineWatts: [Double] = []
     ) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { rect in
@@ -26,11 +27,49 @@ enum MenuBarIconRenderer {
                 drawVoltBolt(in: rect, snapshot: snapshot)
             case .powerGauge:
                 drawPowerGauge(in: rect, progress: progress, snapshot: snapshot)
+            case .sparkline:
+                drawSparkline(in: rect, watts: sparklineWatts, snapshot: snapshot)
             }
             return true
         }
         image.isTemplate = true
         return image
+    }
+
+    // MARK: - 4. Live Mini-Sparkline (6 rounded vertical bars)
+
+    private static func drawSparkline(in rect: NSRect, watts: [Double], snapshot: BatterySnapshot) {
+        let barCount = 6
+        let barWidth: CGFloat = 1.75
+        let spacing: CGFloat = 0.9
+        let totalW = CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * spacing // 15.0 pt
+        let startX = rect.midX - totalW / 2.0
+        let baseY: CGFloat = rect.midY - 5.2
+        let maxBarH: CGFloat = snapshot.isCharging ? 9.2 : 11.0
+
+        var samples = watts
+        if samples.count != barCount {
+            let cur = abs(snapshot.smcSystemPowerW ?? snapshot.batteryPowerW)
+            samples = [cur * 0.65, cur * 0.8, cur * 0.72, cur * 0.9, cur * 0.85, cur]
+        }
+        let peak = max(15.0, samples.max() ?? 15.0)
+
+        for i in 0..<barCount {
+            let norm = CGFloat(max(0.14, min(1.0, samples[i] / peak)))
+            let h = max(2.0, norm * maxBarH)
+            let x = startX + CGFloat(i) * (barWidth + spacing)
+            let barRect = NSRect(x: x, y: baseY, width: barWidth, height: h)
+            let path = NSBezierPath(roundedRect: barRect, xRadius: barWidth / 2.0, yRadius: barWidth / 2.0)
+            let alpha: CGFloat = (i == barCount - 1) ? 1.0 : (0.45 + 0.09 * CGFloat(i))
+            NSColor.black.withAlphaComponent(alpha).setFill()
+            path.fill()
+
+            if i == barCount - 1 && snapshot.isCharging && snapshot.batteryPowerW > 0.15 {
+                let dot = NSBezierPath(ovalIn: NSRect(x: x - 0.15, y: baseY + h + 1.2, width: 2.05, height: 2.05))
+                NSColor.black.setFill()
+                dot.fill()
+            }
+        }
     }
 
     // MARK: - 1. Volt Ring (Default)

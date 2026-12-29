@@ -5,12 +5,22 @@ import VoltBarCore
 import WidgetKit
 
 final class VoltBarApp: NSObject, NSApplicationDelegate {
+    private static let openPopoverNotification = Notification.Name("local.voltbar.app.openPopover")
+
     private var settings: AppSettings!
     private var uiState: UIState!
+    private var accessibility: AccessibilityMonitor!
     private var history: HistoryStore!
     private var healthLog: HealthLogStore!
     private var adapterProfiles: AdapterProfileStore!
+    private var webhooks: WebhookManager!
+    private var hardwareContext: HardwareContextMonitor!
+    private var sessionApps: SessionAppTracker!
     private var hudController: FloatingHUDController!
+    private var plugHUD: PlugHUDController!
+    private var criticalController: CriticalAlertController!
+    private var airpodsHUD: AirPodsConnectHUD!
+    private var localSync: LocalSyncManager!
     private var alerts: AlertManager!
     private var monitor: BatteryMonitor!
     private var sleepTracker: SleepDrainTracker!
@@ -21,10 +31,31 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var lastWidgetReloadKey: String = ""
     private var widgetCommandObserver: NSObjectProtocol?
+    private var openPopoverObserver: NSObjectProtocol?
 
     deinit {
         if let obs = widgetCommandObserver {
             DistributedNotificationCenter.default().removeObserver(obs)
+        }
+        if let obs = openPopoverObserver {
+            DistributedNotificationCenter.default().removeObserver(obs)
+        }
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // Single-instance guard: notify existing instance to open its popover and exit before creating a second NSStatusItem.
+        let bundleID = Bundle.main.bundleIdentifier ?? "local.voltbar.app"
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0.processIdentifier != myPID && !$0.isTerminated }
+        if !others.isEmpty {
+            DistributedNotificationCenter.default().postNotificationName(
+                Self.openPopoverNotification,
+                object: nil,
+                userInfo: nil,
+                deliverImmediately: true
+            )
+            NSApp.terminate(nil)
         }
     }
 
@@ -32,11 +63,24 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         settings = AppSettings()
         settings.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         uiState = UIState()
+        accessibility = AccessibilityMonitor()
         history = HistoryStore()
         healthLog = HealthLogStore()
         adapterProfiles = AdapterProfileStore()
+        webhooks = WebhookManager()
+        hardwareContext = HardwareContextMonitor()
+        sessionApps = SessionAppTracker()
         hudController = FloatingHUDController(settings: settings)
-        alerts = AlertManager(settings: settings, hudController: hudController)
+        plugHUD = PlugHUDController(settings: settings, accessibility: accessibility)
+        criticalController = CriticalAlertController(settings: settings)
+        airpodsHUD = AirPodsConnectHUD(settings: settings)
+        localSync = LocalSyncManager()
+        alerts = AlertManager(
+            settings: settings,
+            hudController: hudController,
+            criticalController: criticalController,
+            webhooks: webhooks
+        )
         peripherals = PeripheralMonitor()
         peripherals.setUSBCheckEnabled(settings.usbIosDeviceCheckEnabled)
         processEnergy = ProcessEnergyMonitor()
@@ -45,6 +89,22 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         settings.$usbIosDeviceCheckEnabled
             .sink { [weak self] enabled in
                 self?.peripherals.setUSBCheckEnabled(enabled)
+            }
+            .store(in: &cancellables)
+
+        settings.$airpodsConnectHudEnabled
+            .sink { [weak self] enabled in
+                self?.airpodsHUD.setEnabled(enabled)
+            }
+            .store(in: &cancellables)
+
+        settings.$localSyncEnabled
+            .sink { [weak self] enabled in
+                guard let self, let monitor = self.monitor else { return }
+                self.localSync.setEnabled(enabled, snapshot: monitor.snapshot)
+                if enabled && self.settings.selectedTab == .devices && self.uiState.popoverVisible {
+                    self.localSync.startBrowsing()
+                }
             }
             .store(in: &cancellables)
 
@@ -67,14 +127,25 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             self.keepAwake.setMode(enabled ? .mac : .off)
         }
 
+        openPopoverObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Self.openPopoverNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.panelController?.openPanel()
+        }
+
         monitor = BatteryMonitor(
             fastPollingForMenuBar: settings.menuBarMode.requiresFastPolling
         ) { [weak self] snap in
             guard let self else { return }
-            self.history.record(snap)
+            self.history.record(snap, settings: self.settings)
             self.healthLog.record(snap)
             self.adapterProfiles.record(snapshot: snap)
-            self.alerts.evaluate(snapshot: snap, settings: self.settings)
+            self.sessionApps.updatePowerState(isPluggedIn: snap.isPluggedIn)
+            self.plugHUD.observe(snapshot: snap)
+            self.localSync.updateBroadcast(snapshot: snap)
+            self.alerts.evaluate(snapshot: snap, settings: self.settings, history: self.history)
             if self.settings.peripheralLowBatteryAlertEnabled {
                 let passive = self.peripherals.readPassiveHIDDevices()
                 self.alerts.evaluatePeripherals(passive, settings: self.settings)
@@ -97,16 +168,24 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         panelController = MenuBarPanelController(
             settings: settings,
             uiState: uiState,
+            accessibility: accessibility,
             monitor: monitor,
             history: history,
             healthLog: healthLog,
             adapterProfiles: adapterProfiles,
+            webhooks: webhooks,
+            hardwareContext: hardwareContext,
+            sessionApps: sessionApps,
+            localSync: localSync,
             sleepTracker: sleepTracker,
             peripherals: peripherals,
             processEnergy: processEnergy,
             keepAwake: keepAwake,
             onRefresh: { [weak self] in
                 self?.monitor.refresh()
+                if self?.settings.selectedTab == .power {
+                    self?.hardwareContext.refresh()
+                }
                 if self?.uiState.sleepBlockersExpanded == true {
                     self?.keepAwake.refreshSleepBlockers()
                 }

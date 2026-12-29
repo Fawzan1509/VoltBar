@@ -1,8 +1,8 @@
 import Foundation
 
 public enum VoltBarVersion {
-    public static let marketing = "1.4.0"
-    public static let build = "6"
+    public static let marketing = "1.6.0"
+    public static let build = "9"
 }
 
 public enum CellBalanceStatus: String, Codable, Equatable {

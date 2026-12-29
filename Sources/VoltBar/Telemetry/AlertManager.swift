@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import UserNotifications
@@ -7,14 +8,26 @@ final class AlertManager {
     private var lowLatched = false
     private var heatLatched = false
     private var lowTimeLatched = false
+    private var unusualDrainLatched = false
+    private var criticalLatched = false
+    private var milestoneLatched: Set<UUID> = []
     private var peripheralLatched: Set<String> = []
     private var permissionRequested = false
     private let settings: AppSettings
     private let hudController: FloatingHUDController
+    private let criticalController: CriticalAlertController
+    private let webhooks: WebhookManager
 
-    init(settings: AppSettings, hudController: FloatingHUDController) {
+    init(
+        settings: AppSettings,
+        hudController: FloatingHUDController,
+        criticalController: CriticalAlertController,
+        webhooks: WebhookManager
+    ) {
         self.settings = settings
         self.hudController = hudController
+        self.criticalController = criticalController
+        self.webhooks = webhooks
     }
 
     func requestAuthorizationIfNeeded() {
@@ -23,8 +36,12 @@ final class AlertManager {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    func evaluate(snapshot: BatterySnapshot, settings: AppSettings) {
+    func evaluate(snapshot: BatterySnapshot, settings: AppSettings, history: HistoryStore? = nil) {
         guard snapshot.hasBattery else { return }
+
+        if snapshot.isPluggedIn {
+            criticalController.dismiss()
+        }
 
         // 1. Unplug reminder
         if settings.unplugReminderEnabled && snapshot.isPluggedIn && snapshot.percent >= settings.unplugTargetPercent {
@@ -37,6 +54,7 @@ final class AlertManager {
                     hudIcon: "powerplug.fill",
                     hudAccent: .green
                 )
+                webhooks.fire(event: .unplugTargetReached, snapshot: snapshot, enabledGlobally: settings.webhooksEnabled)
             }
         } else if !snapshot.isPluggedIn || snapshot.percent <= settings.unplugTargetPercent - 5 {
             unplugLatched = false
@@ -53,6 +71,7 @@ final class AlertManager {
                     hudIcon: "exclamationmark.triangle.fill",
                     hudAccent: .red
                 )
+                webhooks.fire(event: .lowBattery, snapshot: snapshot, enabledGlobally: settings.webhooksEnabled)
             }
         } else if snapshot.isPluggedIn || snapshot.percent >= settings.lowBatteryThreshold + 5 {
             lowLatched = false
@@ -64,6 +83,7 @@ final class AlertManager {
                 heatLatched = true
                 let tempStr = settings.tempUnit.format(temp)
                 let threshStr = settings.tempUnit.format(settings.heatThresholdC)
+                webhooks.fire(event: .highTemp, snapshot: snapshot, enabledGlobally: settings.webhooksEnabled)
                 ProcessEnergyMonitor.captureOneShotCulprit(minCPU: 15.0) { [weak self] culprit in
                     guard let self else { return }
                     let body: String
@@ -104,6 +124,84 @@ final class AlertManager {
             }
         } else if snapshot.isPluggedIn {
             lowTimeLatched = false
+        }
+
+        // 5. Unusual Drain alert (requires >= 2h 7-day baseline, 15W floor, hysteresis at multiplier - 0.4)
+        if settings.unusualDrainAlertEnabled, !snapshot.isPluggedIn,
+           let history,
+           let baseline = history.baselineDischargeW, baseline >= 1.0,
+           let recent15 = history.recent15mDischargeW(livePowerW: snapshot.batteryPowerW) {
+            let mult = max(1.2, settings.unusualDrainMultiplier)
+            if recent15 >= baseline * mult && recent15 >= 15.0 {
+                if !unusualDrainLatched {
+                    unusualDrainLatched = true
+                    webhooks.fire(event: .unusualDrain, snapshot: snapshot, enabledGlobally: settings.webhooksEnabled)
+                    ProcessEnergyMonitor.captureOneShotCulprit(minCPU: 15.0) { [weak self] culprit in
+                        guard let self else { return }
+                        let baseBody = String(format: "Drawing %.1fW vs your usual %.1fW baseline.", recent15, baseline)
+                        let body = culprit.map { String(format: "%@ Top process: %@ (%.0f%% CPU)", baseBody, $0.name, $0.cpuPercent) } ?? baseBody
+                        self.post(
+                            id: "vb.unusualdrain",
+                            title: String(format: "Unusual Drain — %.1f× Normal", recent15 / baseline),
+                            body: body,
+                            hudIcon: "flame.fill",
+                            hudAccent: .orange
+                        )
+                    }
+                }
+            } else if recent15 < baseline * max(1.0, mult - 0.4) {
+                unusualDrainLatched = false
+            }
+        } else if snapshot.isPluggedIn {
+            unusualDrainLatched = false
+        }
+
+        // 6. Critical "Last-Chance" Battery Escalation (3%–5%)
+        if settings.criticalAlertEnabled, !snapshot.isPluggedIn, snapshot.percent <= settings.criticalAlertThreshold {
+            if !criticalLatched {
+                criticalLatched = true
+                let mins = snapshot.effectiveTimeEstimateMinutes(mode: settings.timeEstimateMode)
+                criticalController.show(percent: snapshot.percent, minutesLeft: mins)
+            }
+        } else if snapshot.isPluggedIn || snapshot.percent > settings.criticalAlertThreshold + 5 {
+            criticalLatched = false
+        }
+
+        // 7. Custom Battery Milestones (with ±5% or plug-state reversal hysteresis)
+        for m in settings.customMilestones where m.enabled {
+            if m.direction == .rising {
+                if snapshot.isPluggedIn && snapshot.percent >= m.percent {
+                    if !milestoneLatched.contains(m.id) {
+                        milestoneLatched.insert(m.id)
+                        if m.playSound { NSSound(named: NSSound.Name("Tink"))?.play() }
+                        post(
+                            id: "vb.milestone.\(m.id.uuidString)",
+                            title: "Milestone Reached — \(snapshot.percent)%",
+                            body: "Your Mac charged up to your \(m.percent)% milestone.",
+                            hudIcon: "flag.checkered",
+                            hudAccent: .green
+                        )
+                    }
+                } else if !snapshot.isPluggedIn || snapshot.percent <= m.percent - 5 {
+                    milestoneLatched.remove(m.id)
+                }
+            } else {
+                if !snapshot.isPluggedIn && snapshot.percent <= m.percent {
+                    if !milestoneLatched.contains(m.id) {
+                        milestoneLatched.insert(m.id)
+                        if m.playSound { NSSound(named: NSSound.Name("Tink"))?.play() }
+                        post(
+                            id: "vb.milestone.\(m.id.uuidString)",
+                            title: "Milestone Reached — \(snapshot.percent)%",
+                            body: "Your Mac dropped to your \(m.percent)% milestone.",
+                            hudIcon: "flag.fill",
+                            hudAccent: .orange
+                        )
+                    }
+                } else if snapshot.isPluggedIn || snapshot.percent >= m.percent + 5 {
+                    milestoneLatched.remove(m.id)
+                }
+            }
         }
     }
 

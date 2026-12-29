@@ -5,6 +5,10 @@ import SwiftUI
 struct SettingsTab: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var monitor: BatteryMonitor
+    @EnvironmentObject private var history: HistoryStore
+    @EnvironmentObject private var healthLog: HealthLogStore
+    @EnvironmentObject private var adapterProfiles: AdapterProfileStore
+    @EnvironmentObject private var webhooks: WebhookManager
     @EnvironmentObject private var uiState: UIState
     @Environment(\.colorScheme) private var colorScheme
 
@@ -133,7 +137,10 @@ struct SettingsTab: View {
                                 let preview = MenuBarIconRenderer.render(
                                     style: style,
                                     snapshot: monitor.snapshot,
-                                    menuBarMode: settings.menuBarMode
+                                    menuBarMode: settings.menuBarMode,
+                                    sparklineWatts: style == .sparkline
+                                        ? history.recentSparklineWatts(currentW: monitor.snapshot.smcSystemPowerW ?? abs(monitor.snapshot.batteryPowerW))
+                                        : []
                                 )
                                 Button {
                                     Haptics.alignment()
@@ -303,6 +310,104 @@ struct SettingsTab: View {
 
                     Divider().opacity(0.4)
                     HStack {
+                        Text("Unusual Drain Alert (\(String(format: "%.1f×", settings.unusualDrainMultiplier)))")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.unusualDrainAlertEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    if settings.unusualDrainAlertEnabled {
+                        HStack(spacing: 6) {
+                            ForEach([1.5, 2.0, 2.5], id: \.self) { mult in
+                                let sel = abs(settings.unusualDrainMultiplier - mult) < 0.05
+                                Button {
+                                    Haptics.alignment()
+                                    settings.unusualDrainMultiplier = mult
+                                } label: {
+                                    Text(String(format: "%.1f×", mult))
+                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 4)
+                                        .foregroundStyle(sel ? Color.accentColor : Color.primary)
+                                        .background(
+                                            sel ? VoltPalette.selectedChipFill(colorScheme: colorScheme) : Color.primary.opacity(0.06),
+                                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        )
+                                        .overlay {
+                                            if sel {
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1)
+                                            }
+                                        }
+                                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("Critical Alert (\(settings.criticalAlertThreshold)%)")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.criticalAlertEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    if settings.criticalAlertEnabled {
+                        HStack(spacing: 6) {
+                            ForEach([3, 4, 5], id: \.self) { level in
+                                let sel = settings.criticalAlertThreshold == level
+                                Button {
+                                    Haptics.alignment()
+                                    settings.criticalAlertThreshold = level
+                                } label: {
+                                    Text("\(level)%")
+                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 4)
+                                        .foregroundStyle(sel ? Color.red : Color.primary)
+                                        .background(
+                                            sel ? Color.red.opacity(colorScheme == .dark ? 0.22 : 0.14) : Color.primary.opacity(0.06),
+                                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        )
+                                        .overlay {
+                                            if sel {
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .strokeBorder(Color.red.opacity(0.45), lineWidth: 1)
+                                            }
+                                        }
+                                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Plug-In / Unplug Pill")
+                                .font(.system(size: 11.5))
+                            Text("Brief Glass pill below notch on cable change")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.plugHudEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Floating HUD Alerts")
                                 .font(.system(size: 11.5))
@@ -318,6 +423,61 @@ struct SettingsTab: View {
                     }
                 }
             }
+
+            SectionLabel(text: "Devices & Sync")
+            VoltCard(cornerRadius: 14, padding: 12) {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("AirPods Connect HUD")
+                                .font(.system(size: 11.5))
+                            Text("One-shot 6s proximity read on connect")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.airpodsConnectHudEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Local Network Sync")
+                                .font(.system(size: 11.5))
+                            Text("Share battery with nearby Macs via Bonjour")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.localSyncEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("USB iOS Battery Check")
+                                .font(.system(size: 11.5))
+                            Text("Uses optional libimobiledevice when Devices tab is open")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.usbIosDeviceCheckEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                }
+            }
+
+            SectionLabel(text: "Automation & Webhooks")
+            webhooksCard
 
             SectionLabel(text: "Overview Layout")
             overviewLayoutCard
@@ -375,6 +535,28 @@ struct SettingsTab: View {
                     Divider().opacity(0.4)
                     HStack {
                         VStack(alignment: .leading, spacing: 1) {
+                            Text("Haptic Feedback")
+                                .font(.system(size: 11.5))
+                            Text("Trackpad clicks on tabs, chips, and chart scrub")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { settings.hapticsEnabled },
+                            set: { enabled in
+                                settings.hapticsEnabled = enabled
+                                if enabled { Haptics.alignment() }
+                            }
+                        ))
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
                             Text("Global Shortcut (⌥⌘V)")
                                 .font(.system(size: 11.5))
                             Text("Toggle popover from anywhere")
@@ -389,23 +571,13 @@ struct SettingsTab: View {
                     }
 
                     Divider().opacity(0.4)
-                    HStack {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("USB iOS Battery Check")
-                                .font(.system(size: 11.5))
-                            Text("Uses optional libimobiledevice when Devices tab is open")
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(.tertiary)
-                        }
-                        Spacer()
-                        Toggle("", isOn: $settings.usbIosDeviceCheckEnabled)
-                            .toggleStyle(.switch)
-                            .labelsHidden()
-                            .controlSize(.mini)
-                    }
+                    cliInstallRow
 
                     Divider().opacity(0.4)
-                    cliInstallRow
+                    backupRestoreRow
+
+                    Divider().opacity(0.4)
+                    diagnosticsExportRow
 
                     Divider().opacity(0.4)
                     updateCheckRow
@@ -436,17 +608,344 @@ struct SettingsTab: View {
                         .controlSize(.mini)
                     }
                     if let note = settings.loginStatusNote {
-                        Text(note)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(note)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.orange)
+                            Text("Current: \(Bundle.main.bundleURL.path)")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(2)
+                            Button {
+                                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                            } label: {
+                                Text("Reveal in Finder")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(VoltPalette.selectedChipFill(colorScheme: colorScheme), in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Reveal VoltBar.app so you can drag it into /Applications")
+                        }
                     }
                 }
             }
+
+            SectionLabel(text: "Custom Milestones")
+            customMilestonesCard
 
             Text("VoltBar uses public Apple frameworks and read-only SMC telemetry—no root helper, sudoers rules, or private frameworks.")
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
                 .padding(.horizontal, 4)
+        }
+    }
+
+    private var customMilestonesCard: some View {
+        VoltCard(cornerRadius: VoltBarMetrics.cardRadius, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 5) {
+                    milestonePreset("100% Full", percent: 100, direction: .rising)
+                    milestonePreset("50% Half", percent: 50, direction: .falling)
+                    milestonePreset("10% Urgent", percent: 10, direction: .falling)
+                }
+
+                if settings.customMilestones.isEmpty {
+                    Text("No custom milestones yet (up to 6).")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(settings.customMilestones) { ms in
+                        Divider().opacity(0.35)
+                        HStack(spacing: 6) {
+                            Toggle("", isOn: Binding(
+                                get: { ms.enabled },
+                                set: { val in
+                                    if let idx = settings.customMilestones.firstIndex(where: { $0.id == ms.id }) {
+                                        settings.customMilestones[idx].enabled = val
+                                    }
+                                }
+                            ))
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+
+                            Text("\(ms.percent)% · \(ms.direction.title)")
+                                .font(.system(size: 11, weight: .medium))
+                                .monospacedDigit()
+
+                            Spacer()
+
+                            Button {
+                                if let idx = settings.customMilestones.firstIndex(where: { $0.id == ms.id }) {
+                                    settings.customMilestones[idx].playSound.toggle()
+                                }
+                            } label: {
+                                Image(systemName: ms.playSound ? "speaker.wave.2.fill" : "speaker.slash")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(ms.playSound ? Color.accentColor : .secondary)
+                                    .frame(width: 22, height: 22)
+                                    .background(Color.primary.opacity(0.05), in: Circle())
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Toggle milestone sound")
+                            .accessibilityLabel(ms.playSound ? "Disable sound" : "Enable sound")
+
+                            Button {
+                                settings.customMilestones.removeAll { $0.id == ms.id }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 22, height: 22)
+                                    .background(Color.primary.opacity(0.05), in: Circle())
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Delete milestone")
+                            .accessibilityLabel("Delete \(ms.percent)% milestone")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func milestonePreset(_ title: String, percent: Int, direction: CustomMilestone.Direction) -> some View {
+        let alreadyExists = settings.customMilestones.contains { $0.percent == percent && $0.direction == direction }
+        let atLimit = settings.customMilestones.count >= 6
+        return Button {
+            guard !alreadyExists && !atLimit else { return }
+            Haptics.alignment()
+            settings.customMilestones.append(CustomMilestone(percent: percent, direction: direction, enabled: true, playSound: false))
+        } label: {
+            Text(title)
+                .font(.system(size: 9.5, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .foregroundStyle(alreadyExists ? Color.secondary.opacity(0.6) : Color.accentColor)
+                .background(VoltPalette.selectedChipFill(colorScheme: colorScheme).opacity(alreadyExists ? 0.3 : 1.0), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(alreadyExists || atLimit)
+        .help("Add \(percent)% \(direction.title.lowercased()) milestone")
+    }
+
+    private var diagnosticsExportRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Diagnostics")
+                        .font(.system(size: 11.5))
+                    Text("Redacts serial numbers, UUIDs, and webhooks")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer()
+                Button {
+                    Haptics.alignment()
+                    DiagnosticsExporter.exportInteractive(snapshot: monitor.snapshot) { msg in
+                        uiState.diagnosticsStatusMessage = msg
+                    }
+                } label: {
+                    Text("Export Diagnostics…")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Export privacy-redacted telemetry diagnostics")
+            }
+            if let msg = uiState.diagnosticsStatusMessage {
+                Text(msg)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.green)
+            }
+        }
+    }
+
+    private var webhooksCard: some View {
+        VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Local Webhooks & Scripts")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Trigger smart plugs on battery events (5s timeout)")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $settings.webhooksEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                }
+
+                if settings.webhooksEnabled {
+                    ForEach(WebhookEvent.allCases) { event in
+                        let rule = webhooks.rule(for: event)
+                        let expanded = uiState.expandedWebhookEvent == event.rawValue
+                        Divider().opacity(0.35)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Button {
+                                    Haptics.alignment()
+                                    uiState.expandedWebhookEvent = expanded ? nil : event.rawValue
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                            .font(.system(size: 8.5, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 10)
+                                        Text(event.title)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                    }
+                                    .padding(.vertical, 2)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Toggle("", isOn: Binding(
+                                    get: { rule.enabled },
+                                    set: { val in
+                                        var copy = rule
+                                        copy.enabled = val
+                                        webhooks.update(copy)
+                                    }
+                                ))
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                                .controlSize(.mini)
+                            }
+
+                            if expanded {
+                                HStack(spacing: 6) {
+                                    Picker("", selection: Binding(
+                                        get: { rule.method },
+                                        set: { val in var c = rule; c.method = val; webhooks.update(c) }
+                                    )) {
+                                        Text("POST").tag("POST")
+                                        Text("GET").tag("GET")
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 68)
+
+                                    TextField("http://homeassistant.local:8123/api/webhook/...", text: Binding(
+                                        get: { rule.url },
+                                        set: { val in var c = rule; c.url = val; webhooks.update(c) }
+                                    ))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 10))
+                                }
+
+                                if rule.method.uppercased() == "POST" {
+                                    TextField("JSON body ({{percent}}, {{power_w}}, {{temp_c}}, {{event}})", text: Binding(
+                                        get: { rule.bodyTemplate },
+                                        set: { val in var c = rule; c.bodyTemplate = val; webhooks.update(c) }
+                                    ))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 9.5))
+                                }
+
+                                TextField("Optional script path (e.g. ~/.local/bin/plug.sh)", text: Binding(
+                                    get: { rule.scriptPath },
+                                    set: { val in var c = rule; c.scriptPath = val; webhooks.update(c) }
+                                ))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 9.5))
+
+                                HStack {
+                                    if let status = uiState.webhookTestStatuses[event.rawValue] {
+                                        Text(status)
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(status.hasPrefix("OK") || status.contains("exit 0") ? .green : .orange)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        Haptics.alignment()
+                                        uiState.webhookTestStatuses[event.rawValue] = "Testing…"
+                                        webhooks.testRule(rule, snapshot: monitor.snapshot) { msg in
+                                            uiState.webhookTestStatuses[event.rawValue] = msg
+                                        }
+                                    } label: {
+                                        Text("Test Hook")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3.5)
+                                            .background(Color.primary.opacity(0.08), in: Capsule())
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var backupRestoreRow: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text("Backup & Restore")
+                    .font(.system(size: 11.5))
+                Spacer()
+                Button {
+                    Haptics.alignment()
+                    BackupManager.exportBackup(
+                        healthLog: healthLog,
+                        adapterProfiles: adapterProfiles,
+                        webhooks: webhooks
+                    ) { msg in
+                        uiState.backupStatusMessage = msg
+                    }
+                } label: {
+                    Text("Export…")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Haptics.alignment()
+                    BackupManager.importBackup(
+                        settings: settings,
+                        healthLog: healthLog,
+                        adapterProfiles: adapterProfiles,
+                        webhooks: webhooks
+                    ) { msg in
+                        uiState.backupStatusMessage = msg
+                    }
+                } label: {
+                    Text("Import…")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            if let msg = uiState.backupStatusMessage {
+                Text(msg)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(msg.contains("Invalid") || msg.contains("failed") || msg.contains("Unsupported") ? .orange : .green)
+            }
         }
     }
 

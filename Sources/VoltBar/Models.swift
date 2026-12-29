@@ -67,6 +67,7 @@ enum MenuBarIconStyle: String, CaseIterable, Identifiable {
     case voltRing
     case voltBolt
     case powerGauge
+    case sparkline
 
     var id: String { rawValue }
 
@@ -75,6 +76,7 @@ enum MenuBarIconStyle: String, CaseIterable, Identifiable {
         case .voltRing: return "Ring"
         case .voltBolt: return "Bolt"
         case .powerGauge: return "Gauge"
+        case .sparkline: return "Spark"
         }
     }
 }
@@ -242,8 +244,119 @@ enum UpdateCheckState: Equatable {
     case error(String)
 }
 
+enum WebhookEvent: String, CaseIterable, Codable, Identifiable {
+    case unplugTargetReached = "unplug_target_reached"
+    case lowBattery = "low_battery"
+    case highTemp = "high_temp"
+    case unusualDrain = "unusual_drain"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .unplugTargetReached: return "Unplug Target"
+        case .lowBattery: return "Low Battery"
+        case .highTemp: return "High Temp"
+        case .unusualDrain: return "Unusual Drain"
+        }
+    }
+}
+
+struct WebhookRule: Codable, Identifiable, Equatable {
+    var id: String { event.rawValue }
+    var event: WebhookEvent
+    var enabled: Bool = false
+    var url: String = ""
+    var method: String = "POST"
+    var bodyTemplate: String = "{\"event\":\"{{event}}\",\"percent\":{{percent}},\"power_w\":{{power_w}},\"temp_c\":{{temp_c}}}"
+    var scriptPath: String = ""
+}
+
+struct NearbyMac: Identifiable, Equatable {
+    var id: String
+    var name: String
+    var modelClass: String
+    var percent: Int
+    var isPluggedIn: Bool
+    var isCharging: Bool
+    var isOnHold: Bool
+    var watts: Double
+    var lastUpdated: Date
+}
+
+struct UnpluggedSessionSummary {
+    var samples: [HistorySample]
+    var startDate: Date
+    var endDate: Date
+    var isCompleted: Bool
+    var activeSeconds: TimeInterval
+    var sleepSeconds: TimeInterval
+    var energyWh: Double
+    var averageWatts: Double
+}
+
+struct CustomMilestone: Codable, Identifiable, Equatable {
+    enum Direction: String, Codable, CaseIterable, Identifiable {
+        case rising
+        case falling
+        var id: String { rawValue }
+        var title: String { self == .rising ? "Rising" : "Falling" }
+    }
+
+    var id: UUID = UUID()
+    var percent: Int
+    var direction: Direction
+    var enabled: Bool = true
+    var playSound: Bool = false
+}
+
+enum ChargeHoldReason: Equatable {
+    case thermalHold
+    case chargeLimit
+
+    var label: String {
+        switch self {
+        case .thermalHold: return "Paused (Warm Battery)"
+        case .chargeLimit: return "On Hold (Charge Limit)"
+        }
+    }
+}
+
+/// Fine-grained high-frequency telemetry slice so wattage ticks avoid diffing slow metadata cards.
+struct BatteryLiveState: Equatable {
+    var percent: Int = 0
+    var batteryPowerW: Double = 0
+    var systemPowerW: Double? = nil
+    var amperageA: Double = 0
+    var isPluggedIn: Bool = false
+    var isCharging: Bool = false
+    var isOnHold: Bool = false
+    var chargePhase: ChargePhase? = nil
+    var holdReason: ChargeHoldReason? = nil
+}
+
+/// Fine-grained slow-changing battery metadata slice.
+struct BatteryMetaState: Equatable {
+    var cycleCount: Int = 0
+    var designCapacitymAh: Int = 0
+    var macosHealthPercent: Int? = nil
+    var rawHealthPercent: Int? = nil
+    var batteryAgeText: String? = nil
+    var cellVoltages: CellVoltageInfo? = nil
+    var lifetimeStats: LifetimeStats? = nil
+}
+
+struct DrainInsight: Equatable {
+    enum Tone: Equatable { case high, normal, efficient }
+    var text: String
+    var tone: Tone
+    var baselineW: Double
+    var recent15mW: Double
+}
+
 enum Haptics {
     static func alignment() {
+        guard UserDefaults.standard.object(forKey: "vb.hapticsEnabled") as? Bool ?? true else { return }
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
     }
 }
@@ -542,6 +655,40 @@ struct BatterySnapshot: Equatable {
         isPluggedIn && !isCharging && percent < 99 && batteryPowerW >= -0.15
     }
 
+    var holdReason: ChargeHoldReason? {
+        guard isOnHold else { return nil }
+        if let temp = effectiveTemperatureC, temp >= 40.0 {
+            return .thermalHold
+        }
+        return .chargeLimit
+    }
+
+    var liveState: BatteryLiveState {
+        BatteryLiveState(
+            percent: percent,
+            batteryPowerW: batteryPowerW,
+            systemPowerW: smcSystemPowerW,
+            amperageA: effectiveAmperageA,
+            isPluggedIn: isPluggedIn,
+            isCharging: isCharging,
+            isOnHold: isOnHold,
+            chargePhase: chargePhase,
+            holdReason: holdReason
+        )
+    }
+
+    var metaState: BatteryMetaState {
+        BatteryMetaState(
+            cycleCount: cycleCount,
+            designCapacitymAh: designCapacitymAh,
+            macosHealthPercent: appleHealthPercent,
+            rawHealthPercent: rawHealthPercent,
+            batteryAgeText: batteryAgeText,
+            cellVoltages: cellVoltages,
+            lifetimeStats: lifetimeStats
+        )
+    }
+
     var isCableBottlenecked: Bool {
         guard isPluggedIn, let adapter = adapter, adapter.watts >= 90 else { return false }
         let demanding = (isCharging && percent < 80) || ((powerTelemetry?.systemLoadW ?? smcSystemPowerW ?? 0) >= 45.0)
@@ -579,7 +726,7 @@ struct BatterySnapshot: Equatable {
         if !hasBattery { return "On AC Power" }
         if isFullyCharged && isPluggedIn { return "Fully Charged" }
         if isCharging && batteryPowerW > 0.15 { return "Charging" }
-        if isOnHold { return "On Hold" }
+        if let reason = holdReason { return reason.label }
         if isPluggedIn { return "Power Adapter" }
         return "On Battery"
     }
@@ -696,6 +843,14 @@ final class UIState: ObservableObject {
     @Published var updateCheckState: UpdateCheckState = .idle
     @Published var editingProfileID: String? = nil
     @Published var editingProfileName: String = ""
+    @Published var backupStatusMessage: String? = nil
+    @Published var webhookTestStatuses: [String: String] = [:]
+    @Published var expandedWebhookEvent: String? = nil
+    @Published var diagnosticsStatusMessage: String? = nil
+    @Published var newMilestonePercent: Int = 50
+    @Published var newMilestoneDirection: CustomMilestone.Direction = .falling
+    @Published var newMilestoneSound: Bool = false
+    @Published var usbPowerExpanded: Bool = true
 }
 
 final class AppSettings: ObservableObject {
@@ -797,6 +952,52 @@ final class AppSettings: ObservableObject {
     @Published var hiddenOverviewCards: [String] {
         didSet { defaults.set(hiddenOverviewCards, forKey: "vb.hiddenOverviewCards") }
     }
+    @Published var hapticsEnabled: Bool {
+        didSet { defaults.set(hapticsEnabled, forKey: "vb.hapticsEnabled") }
+    }
+    @Published var unusualDrainAlertEnabled: Bool {
+        didSet { defaults.set(unusualDrainAlertEnabled, forKey: "vb.unusualDrainAlertEnabled") }
+    }
+    @Published var unusualDrainMultiplier: Double {
+        didSet { defaults.set(unusualDrainMultiplier, forKey: "vb.unusualDrainMultiplier") }
+    }
+    @Published var lastCalibrationTimestamp: Double {
+        didSet {
+            if lastCalibrationTimestamp > 0 {
+                defaults.set(lastCalibrationTimestamp, forKey: "vb.lastCalibrationTimestamp")
+            } else {
+                defaults.removeObject(forKey: "vb.lastCalibrationTimestamp")
+            }
+        }
+    }
+    @Published var webhooksEnabled: Bool {
+        didSet { defaults.set(webhooksEnabled, forKey: "vb.webhooksEnabled") }
+    }
+    @Published var airpodsConnectHudEnabled: Bool {
+        didSet { defaults.set(airpodsConnectHudEnabled, forKey: "vb.airpodsConnectHudEnabled") }
+    }
+    @Published var localSyncEnabled: Bool {
+        didSet { defaults.set(localSyncEnabled, forKey: "vb.localSyncEnabled") }
+    }
+    @Published var criticalAlertEnabled: Bool {
+        didSet { defaults.set(criticalAlertEnabled, forKey: "vb.criticalAlertEnabled") }
+    }
+    @Published var criticalAlertThreshold: Int {
+        didSet { defaults.set(criticalAlertThreshold, forKey: "vb.criticalAlertThreshold") }
+    }
+    @Published var plugHudEnabled: Bool {
+        didSet { defaults.set(plugHudEnabled, forKey: "vb.plugHudEnabled") }
+    }
+    @Published var hasCompletedWelcome: Bool {
+        didSet { defaults.set(hasCompletedWelcome, forKey: "vb.hasCompletedWelcome") }
+    }
+    @Published var customMilestones: [CustomMilestone] {
+        didSet {
+            if let data = try? JSONEncoder().encode(customMilestones) {
+                defaults.set(data, forKey: "vb.customMilestones")
+            }
+        }
+    }
 
     var orderedOverviewCardIDs: [OverviewCardID] {
         var ids = overviewCardOrder.compactMap(OverviewCardID.init(rawValue:))
@@ -871,7 +1072,17 @@ final class AppSettings: ObservableObject {
             "vb.usbIosDeviceCheckEnabled": true,
             "vb.capacityUnit": CapacityUnit.mah.rawValue,
             "vb.overviewCardOrder": OverviewCardID.defaultOrder,
-            "vb.hiddenOverviewCards": [String]()
+            "vb.hiddenOverviewCards": [String](),
+            "vb.hapticsEnabled": true,
+            "vb.unusualDrainAlertEnabled": false,
+            "vb.unusualDrainMultiplier": 2.0,
+            "vb.webhooksEnabled": false,
+            "vb.airpodsConnectHudEnabled": true,
+            "vb.localSyncEnabled": false,
+            "vb.criticalAlertEnabled": true,
+            "vb.criticalAlertThreshold": 5,
+            "vb.plugHudEnabled": true,
+            "vb.hasCompletedWelcome": false
         ])
 
         self.liquidGlassEnabled = defaults.bool(forKey: "vb.liquidGlassEnabled")
@@ -906,5 +1117,78 @@ final class AppSettings: ObservableObject {
         self.capacityUnit = CapacityUnit(rawValue: defaults.string(forKey: "vb.capacityUnit") ?? "") ?? .mah
         self.overviewCardOrder = defaults.stringArray(forKey: "vb.overviewCardOrder") ?? OverviewCardID.defaultOrder
         self.hiddenOverviewCards = defaults.stringArray(forKey: "vb.hiddenOverviewCards") ?? []
+        self.hapticsEnabled = defaults.bool(forKey: "vb.hapticsEnabled")
+        self.unusualDrainAlertEnabled = defaults.bool(forKey: "vb.unusualDrainAlertEnabled")
+        let mult = defaults.double(forKey: "vb.unusualDrainMultiplier")
+        self.unusualDrainMultiplier = mult > 0 ? mult : 2.0
+        self.lastCalibrationTimestamp = defaults.double(forKey: "vb.lastCalibrationTimestamp")
+        self.webhooksEnabled = defaults.bool(forKey: "vb.webhooksEnabled")
+        self.airpodsConnectHudEnabled = defaults.bool(forKey: "vb.airpodsConnectHudEnabled")
+        self.localSyncEnabled = defaults.bool(forKey: "vb.localSyncEnabled")
+        self.criticalAlertEnabled = defaults.bool(forKey: "vb.criticalAlertEnabled")
+        let crit = defaults.integer(forKey: "vb.criticalAlertThreshold")
+        self.criticalAlertThreshold = (3...5).contains(crit) ? crit : 5
+        self.plugHudEnabled = defaults.bool(forKey: "vb.plugHudEnabled")
+        self.hasCompletedWelcome = defaults.bool(forKey: "vb.hasCompletedWelcome")
+        if let mData = defaults.data(forKey: "vb.customMilestones"),
+           let decoded = try? JSONDecoder().decode([CustomMilestone].self, from: mData) {
+            self.customMilestones = decoded
+        } else {
+            self.customMilestones = []
+        }
+    }
+
+    func reloadFromDefaults() {
+        self.liquidGlassEnabled = defaults.bool(forKey: "vb.liquidGlassEnabled")
+        self.liquidGlassVariant = LiquidGlassVariant(rawValue: defaults.string(forKey: "vb.liquidGlassVariant") ?? "") ?? .regular
+        self.dynamicGlassTint = defaults.bool(forKey: "vb.dynamicGlassTint")
+        self.appearanceMode = AppearanceMode(rawValue: defaults.string(forKey: "vb.appearanceMode") ?? "") ?? .system
+        self.menuBarMode = MenuBarDisplayMode(rawValue: defaults.string(forKey: "vb.menuBarMode") ?? "") ?? .iconAndPercent
+        self.menuBarIconStyle = MenuBarIconStyle(rawValue: defaults.string(forKey: "vb.menuBarIconStyle") ?? "") ?? .voltRing
+        self.timeEstimateMode = TimeEstimateMode(rawValue: defaults.string(forKey: "vb.timeEstimateMode") ?? "") ?? .smoothed
+        self.tempUnit = TempUnit(rawValue: defaults.string(forKey: "vb.tempUnit") ?? "") ?? .celsius
+        self.unplugReminderEnabled = defaults.bool(forKey: "vb.unplugReminderEnabled")
+        self.unplugTargetPercent = defaults.integer(forKey: "vb.unplugTargetPercent")
+        self.lowBatteryAlertEnabled = defaults.bool(forKey: "vb.lowBatteryAlertEnabled")
+        self.lowBatteryThreshold = defaults.integer(forKey: "vb.lowBatteryThreshold")
+        self.heatAlertEnabled = defaults.bool(forKey: "vb.heatAlertEnabled")
+        self.heatThresholdC = defaults.double(forKey: "vb.heatThresholdC")
+        self.sleepDrainAlertEnabled = defaults.bool(forKey: "vb.sleepDrainAlertEnabled")
+        self.sleepDrainThreshold = defaults.integer(forKey: "vb.sleepDrainThreshold")
+        self.keepAwakeMinBatteryEnabled = defaults.bool(forKey: "vb.keepAwakeMinBatteryEnabled")
+        self.keepAwakeMinBatteryPercent = defaults.integer(forKey: "vb.keepAwakeMinBatteryPercent")
+        self.pinnedDeviceIDs = defaults.stringArray(forKey: "vb.pinnedDeviceIDs") ?? []
+        self.hiddenDeviceIDs = defaults.stringArray(forKey: "vb.hiddenDeviceIDs") ?? []
+        self.globalShortcutEnabled = defaults.bool(forKey: "vb.globalShortcutEnabled")
+        self.showClockTimeEstimate = defaults.bool(forKey: "vb.showClockTimeEstimate")
+        self.floatingHudAlertsEnabled = defaults.bool(forKey: "vb.floatingHudAlertsEnabled")
+        self.menuBarAutoExpand = defaults.bool(forKey: "vb.menuBarAutoExpand")
+        self.lowTimeThresholdMinutes = defaults.integer(forKey: "vb.lowTimeThresholdMinutes")
+        self.lowTimeAlertEnabled = defaults.bool(forKey: "vb.lowTimeAlertEnabled")
+        self.peripheralLowBatteryThreshold = defaults.integer(forKey: "vb.peripheralLowBatteryThreshold")
+        self.peripheralLowBatteryAlertEnabled = defaults.bool(forKey: "vb.peripheralLowBatteryAlertEnabled")
+        self.usbIosDeviceCheckEnabled = defaults.bool(forKey: "vb.usbIosDeviceCheckEnabled")
+        self.capacityUnit = CapacityUnit(rawValue: defaults.string(forKey: "vb.capacityUnit") ?? "") ?? .mah
+        self.overviewCardOrder = defaults.stringArray(forKey: "vb.overviewCardOrder") ?? OverviewCardID.defaultOrder
+        self.hiddenOverviewCards = defaults.stringArray(forKey: "vb.hiddenOverviewCards") ?? []
+        self.hapticsEnabled = defaults.bool(forKey: "vb.hapticsEnabled")
+        self.unusualDrainAlertEnabled = defaults.bool(forKey: "vb.unusualDrainAlertEnabled")
+        let mult = defaults.double(forKey: "vb.unusualDrainMultiplier")
+        self.unusualDrainMultiplier = mult > 0 ? mult : 2.0
+        self.lastCalibrationTimestamp = defaults.double(forKey: "vb.lastCalibrationTimestamp")
+        self.webhooksEnabled = defaults.bool(forKey: "vb.webhooksEnabled")
+        self.airpodsConnectHudEnabled = defaults.bool(forKey: "vb.airpodsConnectHudEnabled")
+        self.localSyncEnabled = defaults.bool(forKey: "vb.localSyncEnabled")
+        self.criticalAlertEnabled = defaults.bool(forKey: "vb.criticalAlertEnabled")
+        let crit = defaults.integer(forKey: "vb.criticalAlertThreshold")
+        self.criticalAlertThreshold = (3...5).contains(crit) ? crit : 5
+        self.plugHudEnabled = defaults.bool(forKey: "vb.plugHudEnabled")
+        self.hasCompletedWelcome = defaults.bool(forKey: "vb.hasCompletedWelcome")
+        if let mData = defaults.data(forKey: "vb.customMilestones"),
+           let decoded = try? JSONDecoder().decode([CustomMilestone].self, from: mData) {
+            self.customMilestones = decoded
+        } else {
+            self.customMilestones = []
+        }
     }
 }

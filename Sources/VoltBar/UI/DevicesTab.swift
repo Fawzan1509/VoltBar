@@ -3,6 +3,7 @@ import SwiftUI
 struct DevicesTab: View {
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var peripherals: PeripheralMonitor
+    @EnvironmentObject private var localSync: LocalSyncManager
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var uiState: UIState
     @Environment(\.colorScheme) private var colorScheme
@@ -58,6 +59,7 @@ struct DevicesTab: View {
                 .buttonStyle(.plain)
                 .onHover { uiState.hoveredControl = $0 ? "dev.refresh" : (uiState.hoveredControl == "dev.refresh" ? nil : uiState.hoveredControl) }
                 .help("Rescan devices")
+                .accessibilityLabel("Rescan devices")
             }
 
             // Mac itself
@@ -106,6 +108,25 @@ struct DevicesTab: View {
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
+                        if peripherals.bluetoothState == .unauthorized {
+                            Button {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            } label: {
+                                Text("Open Bluetooth Settings")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(VoltPalette.selectedChipFill(colorScheme: colorScheme), in: Capsule())
+                                    .overlay(Capsule().strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1))
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 4)
+                            .help("Grant Bluetooth access in System Settings")
+                        }
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -117,6 +138,13 @@ struct DevicesTab: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 4)
+            }
+
+            if settings.localSyncEnabled && !localSync.nearbyMacs.isEmpty {
+                SectionLabel(text: "Nearby Macs")
+                ForEach(localSync.nearbyMacs) { mac in
+                    nearbyMacCard(mac)
+                }
             }
 
             if hiddenCount > 0 {
@@ -143,6 +171,32 @@ struct DevicesTab: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { uiState.hoveredControl = $0 ? "dev.hidden" : (uiState.hoveredControl == "dev.hidden" ? nil : uiState.hoveredControl) }
+            }
+        }
+    }
+
+    private func nearbyMacCard(_ mac: NearbyMac) -> some View {
+        VoltCard(cornerRadius: 13, padding: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: mac.modelClass == "Desktop" ? "desktopcomputer" : "laptopcomputer")
+                    .font(.system(size: 18))
+                    .foregroundStyle(mac.isCharging ? .green : (mac.isOnHold ? VoltPalette.onHoldAmber : .primary))
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(mac.name)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                    let stateText = mac.isCharging ? "Charging" : (mac.isOnHold ? "On Hold" : (mac.isPluggedIn ? "AC" : "Battery"))
+                    let wattText = abs(mac.watts) >= 0.15 ? String(format: " · %.1fW", abs(mac.watts)) : ""
+                    let ageSec = max(0, Int(Date().timeIntervalSince(mac.lastUpdated)))
+                    let freshText = ageSec < 60 ? "now" : "\(ageSec / 60)m ago"
+                    Text("\(stateText)\(wattText) · \(freshText)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Spacer()
+                levelBadge(percent: mac.modelClass == "Desktop" ? nil : mac.percent, charging: mac.isCharging)
             }
         }
     }

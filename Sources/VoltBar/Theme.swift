@@ -1,6 +1,19 @@
 import AppKit
 import SwiftUI
 
+/// Centralized concentric corner radii: `innerRadius = max(4, outerRadius - padding)`.
+enum VoltBarMetrics {
+    static let panelWidth: CGFloat = 356
+    static let panelHeight: CGFloat = 532
+    static let panelRadius: CGFloat = 20
+    static let outerPadding: CGFloat = 12
+    static let cardRadius: CGFloat = 12
+    static let cardPadding: CGFloat = 12
+    static let innerRadius: CGFloat = 8
+    static let tabBarInset: CGFloat = 4
+    static let screenEdgeMargin: CGFloat = 8
+}
+
 enum VoltPalette {
     /// Warm amber (#F59E0B) used for On Hold / AC Idle states so it contrasts sharply against green plugged-in shading.
     static let onHoldAmber = Color(red: 0.96, green: 0.62, blue: 0.04)
@@ -12,6 +25,7 @@ enum VoltPalette {
         if !snapshot.hasBattery { return fullTeal }
         if snapshot.isCharging && snapshot.batteryPowerW > 0.15 { return .green }
         if snapshot.isFullyCharged && snapshot.isPluggedIn { return fullTeal }
+        if snapshot.holdReason == .thermalHold { return coralRed }
         if snapshot.isOnHold { return onHoldAmber }
         if snapshot.isPluggedIn { return fullTeal }
         if snapshot.percent <= 15 { return .red }
@@ -27,8 +41,11 @@ enum VoltPalette {
         return coolCyan
     }
 
-    static func secondaryCaption(colorScheme: ColorScheme) -> Color {
-        Color.primary.opacity(colorScheme == .dark ? 0.72 : 0.66)
+    static func secondaryCaption(colorScheme: ColorScheme, increaseContrast: Bool = false) -> Color {
+        if increaseContrast {
+            return Color.primary.opacity(colorScheme == .dark ? 0.88 : 0.82)
+        }
+        return Color.primary.opacity(colorScheme == .dark ? 0.72 : 0.66)
     }
 
     static func selectedChipFill(colorScheme: ColorScheme) -> Color {
@@ -75,7 +92,7 @@ enum VoltPalette {
     }
 }
 
-/// Native macOS 26+ Liquid Glass surface with clean fallback to NSVisualEffectView on macOS 14-25.
+/// Native macOS 26+ Liquid Glass surface strictly for the outer popover shell & floating HUD pills.
 struct NativeGlassBackground: NSViewRepresentable {
     var cornerRadius: CGFloat
     var variant: LiquidGlassVariant
@@ -108,7 +125,6 @@ struct NativeGlassBackground: NSViewRepresentable {
         if #available(macOS 26.0, *), let glass = nsView as? NSGlassEffectView {
             glass.cornerRadius = cornerRadius
             glass.style = variant == .clear ? .clear : .regular
-            // Always assign explicitly so stale tints are cleared when dynamicGlassTint is false.
             glass.tintColor = nsTintColor
             if #available(macOS 27.0, *) {
                 glass.effectIsInteractive = interactive
@@ -120,78 +136,99 @@ struct NativeGlassBackground: NSViewRepresentable {
     }
 }
 
+/// Interior card surface obeying Apple's "No Glass on Glass" hierarchy:
+/// flat translucent surface tint + top-lit specular hairline stroke (never nests NSGlassEffectView).
 struct VoltCard<Content: View>: View {
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var accessibility: AccessibilityMonitor
     @Environment(\.colorScheme) private var colorScheme
-    var cornerRadius: CGFloat = 14
-    var padding: CGFloat = 12
+    var cornerRadius: CGFloat = VoltBarMetrics.cardRadius
+    var padding: CGFloat = VoltBarMetrics.cardPadding
     var tint: Color? = nil
     var interactive: Bool = false
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        let resolvedTint: NSColor? = (settings.liquidGlassEnabled && settings.dynamicGlassTint)
-            ? tint.map { VoltPalette.subtleGlassTint($0, colorScheme: colorScheme) }
-            : nil
+        let resolvedRadius = VoltBarMetrics.cardRadius
+        let baseFill: Color = {
+            if accessibility.reduceTransparency {
+                return colorScheme == .dark
+                    ? Color(nsColor: NSColor(calibratedWhite: 0.16, alpha: 1.0))
+                    : Color(nsColor: NSColor(calibratedWhite: 0.99, alpha: 1.0))
+            }
+            if settings.liquidGlassEnabled {
+                return colorScheme == .dark
+                    ? Color.white.opacity(settings.liquidGlassVariant == .clear ? 0.065 : 0.085)
+                    : Color.white.opacity(settings.liquidGlassVariant == .clear ? 0.34 : 0.56)
+            }
+            return colorScheme == .dark ? Color.white.opacity(0.065) : Color.black.opacity(0.038)
+        }()
+
+        let tintOverlay: Color = {
+            if settings.dynamicGlassTint, let tint {
+                return tint.opacity(colorScheme == .dark ? 0.05 : 0.06)
+            }
+            return .clear
+        }()
+
+        let strokeWidth: CGFloat = accessibility.increaseContrast ? 1.0 : 0.85
 
         content()
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
-                if settings.liquidGlassEnabled {
-                    ZStack {
-                        NativeGlassBackground(
-                            cornerRadius: cornerRadius,
-                            variant: settings.liquidGlassVariant,
-                            nsTintColor: resolvedTint,
-                            interactive: interactive
-                        )
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(
-                                colorScheme == .dark
-                                    ? Color.white.opacity(0.04)
-                                    : Color.white.opacity(settings.liquidGlassVariant == .clear ? 0.14 : 0.30)
-                            )
+                ZStack {
+                    RoundedRectangle(cornerRadius: resolvedRadius, style: .continuous)
+                        .fill(baseFill)
+                    if tintOverlay != .clear {
+                        RoundedRectangle(cornerRadius: resolvedRadius, style: .continuous)
+                            .fill(tintOverlay)
                     }
-                } else {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(colorScheme == .dark ? Color.white.opacity(0.065) : Color.black.opacity(0.038))
                 }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: resolvedRadius, style: .continuous)
                     .strokeBorder(
-                        LinearGradient(
-                            colors: settings.liquidGlassEnabled
-                                ? (colorScheme == .dark
-                                    ? [Color.white.opacity(0.22), Color.white.opacity(0.05)]
-                                    : [Color.white.opacity(0.55), Color.white.opacity(0.14)])
-                                : (colorScheme == .dark
-                                    ? [Color.white.opacity(0.14), Color.white.opacity(0.04)]
-                                    : [Color.black.opacity(0.09), Color.black.opacity(0.03)]),
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.85
+                        accessibility.increaseContrast
+                            ? LinearGradient(
+                                colors: [Color.primary.opacity(0.45), Color.primary.opacity(0.32)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            : LinearGradient(
+                                colors: settings.liquidGlassEnabled
+                                    ? (colorScheme == .dark
+                                        ? [Color.white.opacity(0.22), Color.white.opacity(0.05)]
+                                        : [Color.white.opacity(0.75), Color.black.opacity(0.08)])
+                                    : (colorScheme == .dark
+                                        ? [Color.white.opacity(0.14), Color.white.opacity(0.04)]
+                                        : [Color.black.opacity(0.09), Color.black.opacity(0.04)]),
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                        lineWidth: strokeWidth
                     )
             }
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: resolvedRadius, style: .continuous))
     }
 }
 
+/// Outer popover shell surface: hosts the single `NSGlassEffectView` pass (falling back to opaque windowBackgroundColor when Reduce Transparency is on).
 struct PanelShellBackground: View {
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var accessibility: AccessibilityMonitor
     @Environment(\.colorScheme) private var colorScheme
     var accentTint: Color
 
     var body: some View {
-        let radius: CGFloat = 20
-        let resolvedTint: NSColor? = (settings.liquidGlassEnabled && settings.dynamicGlassTint)
+        let radius = VoltBarMetrics.panelRadius
+        let useGlass = settings.liquidGlassEnabled && !accessibility.reduceTransparency
+        let resolvedTint: NSColor? = (useGlass && settings.dynamicGlassTint)
             ? VoltPalette.subtleGlassTint(accentTint, colorScheme: colorScheme)
             : nil
 
         ZStack {
-            if settings.liquidGlassEnabled {
+            if useGlass {
                 NativeGlassBackground(
                     cornerRadius: radius,
                     variant: settings.liquidGlassVariant,
@@ -204,6 +241,9 @@ struct PanelShellBackground: View {
                             ? Color.black.opacity(settings.liquidGlassVariant == .clear ? 0.14 : 0.24)
                             : Color.white.opacity(settings.liquidGlassVariant == .clear ? 0.12 : 0.26)
                     )
+            } else if accessibility.reduceTransparency {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(Color(nsColor: .windowBackgroundColor))
             } else {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(
@@ -216,21 +256,27 @@ struct PanelShellBackground: View {
         .overlay {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .strokeBorder(
-                    settings.liquidGlassEnabled
+                    accessibility.increaseContrast
                         ? LinearGradient(
-                            colors: colorScheme == .dark
-                                ? [Color.white.opacity(0.32), Color.white.opacity(0.08)]
-                                : [Color.white.opacity(0.85), Color.black.opacity(0.08)],
+                            colors: [Color.primary.opacity(0.55), Color.primary.opacity(0.42)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
-                        : LinearGradient(
-                            colors: colorScheme == .dark
-                                ? [Color.white.opacity(0.14), Color.white.opacity(0.08)]
-                                : [Color.black.opacity(0.09), Color.black.opacity(0.09)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
+                        : (useGlass
+                            ? LinearGradient(
+                                colors: colorScheme == .dark
+                                    ? [Color.white.opacity(0.32), Color.white.opacity(0.08)]
+                                    : [Color.white.opacity(0.85), Color.black.opacity(0.08)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            : LinearGradient(
+                                colors: colorScheme == .dark
+                                    ? [Color.white.opacity(0.14), Color.white.opacity(0.08)]
+                                    : [Color.black.opacity(0.09), Color.black.opacity(0.09)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )),
                     lineWidth: 1.0
                 )
         }

@@ -7,6 +7,7 @@ struct PowerTab: View {
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var healthLog: HealthLogStore
     @EnvironmentObject private var adapterProfiles: AdapterProfileStore
+    @EnvironmentObject private var hardwareContext: HardwareContextMonitor
     @EnvironmentObject private var processEnergy: ProcessEnergyMonitor
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var uiState: UIState
@@ -40,9 +41,19 @@ struct PowerTab: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { uiState.hoveredControl = $0 ? "pwr.copy" : (uiState.hoveredControl == "pwr.copy" ? nil : uiState.hoveredControl) }
+                .help("Copy formatted Markdown battery report")
+                .accessibilityLabel("Copy Battery Report")
             }
 
             powerFlowCard
+
+            if contextStripText != nil {
+                drainContextStrip
+            }
+
+            if !hardwareContext.usbDevices.isEmpty {
+                usbPowerCard
+            }
 
             if let chargeSession = monitor.lastChargeSession {
                 HStack(spacing: 6) {
@@ -137,6 +148,29 @@ struct PowerTab: View {
                                     .font(.system(size: 10.5, weight: .medium))
                                     .foregroundStyle(.orange)
                             }
+                        } else if snap.holdReason == .chargeLimit {
+                            Divider().opacity(0.4)
+                            HStack {
+                                Text("On Hold (Charge Limit)")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(VoltPalette.onHoldAmber)
+                                Spacer()
+                                Button {
+                                    if let url = URL(string: "x-apple.systempreferences:com.apple.Battery-Settings.extension") {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                } label: {
+                                    Text("Battery Settings…")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(VoltPalette.selectedChipFill(colorScheme: colorScheme), in: Capsule())
+                                        .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Open macOS Battery Settings")
+                            }
                         }
                     }
                 } else {
@@ -170,6 +204,8 @@ struct PowerTab: View {
                     statRow("Nominal Capacity", snap.nominalCapacitymAh > 0 ? "\(snap.nominalCapacitymAh.formatted()) mAh" : "—")
                     Divider().opacity(0.4)
                     statRow("Cycle Count", "\(snap.cycleCount.formatted()) / \(snap.designCycleCount.formatted())")
+                    Divider().opacity(0.4)
+                    calibrationRow
 
                     if healthLog.entries.count >= 2 {
                         Divider().opacity(0.4)
@@ -200,6 +236,46 @@ struct PowerTab: View {
                         Divider().opacity(0.4)
                         lifetimeStatsSection(lifetime)
                     }
+                }
+            }
+        }
+    }
+
+    private var calibrationRow: some View {
+        let calTs = settings.lastCalibrationTimestamp
+        let daysAgo: Int? = calTs > 0
+            ? max(0, Int(Date().timeIntervalSince1970 - calTs) / 86400)
+            : nil
+        let statusText: String = {
+            guard let days = daysAgo else { return "Not yet recorded" }
+            if days == 0 { return "Today" }
+            if days == 1 { return "1 day ago" }
+            return "\(days) days ago"
+        }()
+
+        let healthDiverges: Bool = {
+            if let a = snap.appleHealthPercent, let r = snap.rawHealthPercent, abs(a - r) >= 6 {
+                return true
+            }
+            if snap.nominalCapacitymAh > 0, snap.rawMaxCapacitymAh > 0 {
+                let pct = abs(Double(snap.nominalCapacitymAh - snap.rawMaxCapacitymAh)) / Double(max(1, snap.nominalCapacitymAh)) * 100.0
+                return pct >= 6.0
+            }
+            return false
+        }()
+        let overdue = (daysAgo == nil) || (daysAgo ?? 0) > 60
+        let showNudge = healthDiverges && overdue
+
+        return VStack(alignment: .leading, spacing: 4) {
+            statRow("Calibration", statusText)
+            if showNudge {
+                HStack(spacing: 5) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(VoltPalette.onHoldAmber)
+                    Text("Gauge drift detected — a full cycle may improve accuracy")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(VoltPalette.onHoldAmber)
                 }
             }
         }
@@ -469,6 +545,91 @@ struct PowerTab: View {
                     }
                     .frame(height: 8)
                     .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+            }
+        }
+    }
+
+    private var contextStripText: String? {
+        var parts: [String] = []
+        if let br = hardwareContext.displayBrightnessPercent {
+            parts.append("Display \(br)%")
+        }
+        if let hz = hardwareContext.displayRefreshHz {
+            parts.append("\(hz)Hz")
+        }
+        let usbCount = hardwareContext.usbDevices.count
+        if usbCount > 0 {
+            parts.append(usbCount == 1 ? "1 USB device" : "\(usbCount) USB devices")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var drainContextStrip: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "display")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            Text(contextStripText ?? "")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private var usbPowerCard: some View {
+        VoltCard(cornerRadius: VoltBarMetrics.cardRadius, padding: 11) {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    Haptics.alignment()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        uiState.usbPowerExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: uiState.usbPowerExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12)
+                        Text("USB Power Draw")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(String(format: "~%.1fW (est.)", hardwareContext.totalUSBWattsAt5V))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Toggle external USB bus allocation details")
+
+                if uiState.usbPowerExpanded {
+                    VStack(spacing: 5) {
+                        ForEach(hardwareContext.usbDevices) { dev in
+                            HStack {
+                                Text(dev.name)
+                                    .font(.system(size: 10.5))
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(dev.currentmA > 0 ? "\(dev.currentmA) mA" : "Bus")
+                                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            .padding(.leading, 18)
+                        }
+                        Text("Estimated from USB 5V bus allocation.")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 18)
+                    }
                 }
             }
         }

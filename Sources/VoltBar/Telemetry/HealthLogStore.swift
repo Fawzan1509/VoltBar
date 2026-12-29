@@ -54,6 +54,33 @@ final class HealthLogStore: ObservableObject {
         return (healthDrop / Double(cycleDelta)) * 100.0
     }
 
+    /// Merges imported daily health entries by date without losing newer local days.
+    @discardableResult
+    func mergeEntries(_ incoming: [HealthLogEntry]) -> Int {
+        var byDate: [String: HealthLogEntry] = [:]
+        for e in incoming {
+            byDate[e.date] = e
+        }
+        // Local entries win on same date so newer/existing data is preserved
+        for e in entries {
+            byDate[e.date] = e
+        }
+        entries = byDate.values.sorted { $0.date < $1.date }
+        rewriteAll()
+        return entries.count
+    }
+
+    private func rewriteAll() {
+        var combined = Data()
+        for entry in entries {
+            if let d = try? encoder.encode(entry) {
+                combined.append(d)
+                combined.append(0x0A)
+            }
+        }
+        try? combined.write(to: fileURL, options: .atomic)
+    }
+
     private func load() {
         guard let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
         var loaded: [HealthLogEntry] = []

@@ -45,9 +45,9 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.4.0</string>
+    <string>1.6.0</string>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>9</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -56,6 +56,12 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>VoltBar passively listens for Bluetooth battery broadcasts from AirPods and accessories to display their levels in the Devices tab.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>VoltBar optionally shares read-only battery status with your other Macs on the same local Wi-Fi network using Bonjour.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_voltbar._tcp</string>
+    </array>
     <key>NSUserNotificationAlertStyle</key>
     <string>banner</string>
 </dict>
@@ -87,9 +93,9 @@ if [ -f "$WIDGET_BIN" ]; then
     <key>CFBundlePackageType</key>
     <string>XPC!</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.4.0</string>
+    <string>1.6.0</string>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>9</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSExtension</key>
