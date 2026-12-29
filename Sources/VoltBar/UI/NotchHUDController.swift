@@ -80,46 +80,46 @@ final class NotchHUDViewModel: ObservableObject {
     @Published var reduceMotion: Bool = false
 }
 
+/// GPU-accelerated top-anchored Dynamic Island view.
+/// Renders shell and content at fixed final target size and animates purely with
+/// `.scaleEffect(..., anchor: .top)` and `.opacity(...)` — zero layout thrashing,
+/// zero text reflow, and zero WindowServer buffer reallocation at 120Hz ProMotion.
 struct NotchIslandView: View {
     @ObservedObject var model: NotchHUDViewModel
     var onHoverChanged: (Bool) -> Void
     var onDismiss: () -> Void
 
     private var topEar: CGFloat {
-        guard model.metrics.hasNotch else { return 0 }
-        guard model.isExpanded, let ev = model.event else { return 10 }
+        guard model.metrics.hasNotch, let ev = model.event else { return 0 }
         return ev.mode == .compactWing ? 10 : 12
     }
 
     private var bottomRadius: CGFloat {
-        guard model.isExpanded, let ev = model.event else {
-            return model.metrics.hasNotch ? 10 : 14
-        }
+        guard let ev = model.event else { return model.metrics.hasNotch ? 15 : 18 }
         if !model.metrics.hasNotch {
             return ev.mode == .compactWing ? 18 : 24
         }
         return ev.mode == .compactWing ? 15 : 24
     }
 
-    private var islandWidth: CGFloat {
+    private var targetWidth: CGFloat {
         let earPair: CGFloat = model.metrics.hasNotch ? (topEar * 2) : 0
-        guard model.isExpanded, let ev = model.event else {
+        guard let ev = model.event else {
             return model.metrics.hasNotch ? (model.metrics.notchWidth + earPair) : 112
         }
         switch ev.mode {
         case .compactWing:
             let wing = ev.compactWingWidth
             let centerW = model.metrics.hasNotch ? model.metrics.notchWidth : 12
-            let raw = earPair + wing + centerW + wing
-            return min(model.metrics.hostWidth - 24, raw)
+            return min(model.metrics.hostWidth - 24, earPair + wing + centerW + wing)
         case .expandedIsland:
             let minNeeded = model.metrics.notchWidth + earPair + 116
             return min(model.metrics.hostWidth - 24, max(minNeeded, ev.expandedWidth))
         }
     }
 
-    private var islandHeight: CGFloat {
-        guard model.isExpanded, let ev = model.event else {
+    private var targetHeight: CGFloat {
+        guard let ev = model.event else {
             return model.metrics.hasNotch ? model.metrics.notchHeight : 28
         }
         switch ev.mode {
@@ -128,6 +128,24 @@ struct NotchIslandView: View {
         case .expandedIsland:
             return (model.metrics.hasNotch ? model.metrics.notchHeight : 10) + ev.expandedContentHeight
         }
+    }
+
+    private var collapsedWidth: CGFloat {
+        model.metrics.hasNotch ? (model.metrics.notchWidth + topEar * 2) : 112
+    }
+
+    private var collapsedHeight: CGFloat {
+        model.metrics.hasNotch ? model.metrics.notchHeight : 28
+    }
+
+    private var shellScaleX: CGFloat {
+        if model.reduceMotion || model.isExpanded { return 1.0 }
+        return max(0.25, min(1.0, collapsedWidth / max(1, targetWidth)))
+    }
+
+    private var shellScaleY: CGFloat {
+        if model.reduceMotion || model.isExpanded { return 1.0 }
+        return max(0.25, min(1.0, collapsedHeight / max(1, targetHeight)))
     }
 
     private var isCritical: Bool {
@@ -144,24 +162,14 @@ struct NotchIslandView: View {
         ZStack(alignment: .top) {
             Color.clear
             ZStack(alignment: .top) {
-                // Draw pure black body + soft outer drop shadow WITHOUT clipping the shadow
+                // Pure-black NotchShape shell fixed at target size, scaled GPU-only from top center
                 shape
                     .fill(Color.black)
-                    .shadow(
-                        color: model.isExpanded ? Color.black.opacity(0.42) : .clear,
-                        radius: model.isExpanded ? 12 : 0,
-                        x: 0,
-                        y: model.isExpanded ? 5 : 0
-                    )
-
-                // Whisper-subtle inner hairline rim along bottom/sides (or full red rim on critical)
-                if model.isExpanded {
-                    if isCritical {
-                        shape
-                            .strokeBorder(Color.red.opacity(0.88), lineWidth: 1.25)
-                    } else {
-                        shape
-                            .strokeBorder(
+                    .overlay {
+                        if isCritical {
+                            shape.strokeBorder(Color.red.opacity(0.88), lineWidth: 1.25)
+                        } else {
+                            shape.strokeBorder(
                                 LinearGradient(
                                     colors: [
                                         .clear,
@@ -173,18 +181,33 @@ struct NotchIslandView: View {
                                 ),
                                 lineWidth: 0.5
                             )
+                        }
                     }
-                }
+                    .frame(width: targetWidth, height: targetHeight)
+                    .scaleEffect(x: shellScaleX, y: shellScaleY, anchor: .top)
+                    .opacity(model.reduceMotion ? (model.isExpanded ? 1.0 : 0.0) : 1.0)
 
-                // Clip only inner content (never the outer drop shadow)
+                // Inner content rendered at FIXED final target size with GPU-only scale + opacity (no reflow, no blur pass)
                 if let ev = model.event {
                     contentView(for: ev)
-                        .opacity(model.contentVisible ? 1 : 0)
-                        .blur(radius: model.contentVisible ? 0 : 3)
+                        .frame(width: targetWidth, height: targetHeight, alignment: .top)
                         .clipShape(shape)
+                        .scaleEffect(
+                            x: model.reduceMotion ? 1.0 : (model.isExpanded ? 1.0 : 0.86),
+                            y: model.reduceMotion ? 1.0 : (model.isExpanded ? 1.0 : 0.86),
+                            anchor: .top
+                        )
+                        .opacity(model.isExpanded ? 1.0 : 0.0)
                 }
             }
-            .frame(width: islandWidth, height: islandHeight)
+            .compositingGroup()
+            .shadow(
+                color: Color.black.opacity(model.isExpanded ? 0.38 : 0.0),
+                radius: 11,
+                x: 0,
+                y: 5
+            )
+            .frame(width: targetWidth, height: targetHeight, alignment: .top)
             .contentShape(shape)
             .onTapGesture {
                 Haptics.alignment()
@@ -519,16 +542,22 @@ final class NotchHUDController: ObservableObject {
         return p
     }
 
-    private func updateGeometry() {
+    private func updateGeometryIfNeeded() {
         let metrics = NotchGeometry.resolve()
+        guard metrics != model.metrics else { return }
         model.metrics = metrics
-        panel?.setFrame(metrics.panelFrame, display: true)
+        panel?.setFrame(metrics.panelFrame, display: false)
+    }
+
+    private func updateGeometry() {
+        updateGeometryIfNeeded()
     }
 
     private func presentOnMain(_ event: NotchEvent) {
         dismissWorkItem?.cancel()
+        dismissWorkItem = nil
         collapseWorkItem?.cancel()
-        updateGeometry()
+        collapseWorkItem = nil
 
         let p = ensurePanel()
         model.reduceMotion = accessibility.reduceMotion
@@ -537,40 +566,41 @@ final class NotchHUDController: ObservableObject {
             NSSound(named: NSSound.Name("Sosumi"))?.play()
         }
 
-        let alreadyVisible = p.isVisible && model.isExpanded
-        if !alreadyVisible {
+        let expandSpring = Animation.spring(response: 0.34, dampingFraction: 0.82, blendDuration: 0.12)
+
+        if !p.isVisible {
+            // Set collapsed state first, show window without resizing, then animate on next runloop tick
             model.event = event
             model.isExpanded = false
             model.contentVisible = false
             p.orderFrontRegardless()
 
-            if accessibility.reduceMotion {
-                model.isExpanded = true
-                withAnimation(.easeOut(duration: 0.14)) {
-                    model.contentVisible = true
-                }
-            } else {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.panel?.isVisible == true else { return }
+                if self.accessibility.reduceMotion {
+                    withAnimation(.easeOut(duration: 0.14)) {
                         self.model.isExpanded = true
+                        self.model.contentVisible = true
                     }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
-                        guard let self, self.model.isExpanded else { return }
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            self.model.contentVisible = true
-                        }
+                } else {
+                    withAnimation(expandSpring) {
+                        self.model.isExpanded = true
+                        self.model.contentVisible = true
                     }
                 }
             }
         } else {
-            // In-place morph between states without closing and re-opening
+            // Panel is already visible (including mid-collapse): morph smoothly back to expanded without flickering
             if accessibility.reduceMotion {
-                model.event = event
-                model.contentVisible = true
-            } else {
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                withAnimation(.easeOut(duration: 0.14)) {
                     model.event = event
+                    model.isExpanded = true
+                    model.contentVisible = true
+                }
+            } else {
+                withAnimation(expandSpring) {
+                    model.event = event
+                    model.isExpanded = true
                     model.contentVisible = true
                 }
             }
@@ -610,38 +640,36 @@ final class NotchHUDController: ObservableObject {
         dismissWorkItem?.cancel()
         dismissWorkItem = nil
         collapseWorkItem?.cancel()
+        collapseWorkItem = nil
         guard let p = panel, p.isVisible else { return }
 
         if accessibility.reduceMotion {
-            withAnimation(.easeIn(duration: 0.12)) {
+            withAnimation(.easeIn(duration: 0.14)) {
+                model.isExpanded = false
                 model.contentVisible = false
             }
             let done = DispatchWorkItem { [weak self] in
-                self?.model.isExpanded = false
-                self?.model.event = nil
-                self?.model.isHovered = false
+                guard let self else { return }
+                self.model.event = nil
+                self.model.isHovered = false
                 p.orderOut(nil)
             }
             collapseWorkItem = done
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.13, execute: done)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: done)
             return
         }
 
-        withAnimation(.easeOut(duration: 0.14)) {
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.90)) {
+            model.isExpanded = false
             model.contentVisible = false
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
-            guard let self else { return }
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                self.model.isExpanded = false
-            }
-        }
         let done = DispatchWorkItem { [weak self] in
-            self?.model.event = nil
-            self?.model.isHovered = false
+            guard let self else { return }
+            self.model.event = nil
+            self.model.isHovered = false
             p.orderOut(nil)
         }
         collapseWorkItem = done
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.34, execute: done)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: done)
     }
 }
