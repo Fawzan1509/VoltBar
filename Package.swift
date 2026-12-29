@@ -12,6 +12,9 @@ let package = Package(
         .executable(name: "VoltBarCLI", targets: ["VoltBarCLI"]),
         .executable(name: "VoltBarWidgets", targets: ["VoltBarWidgets"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.4")
+    ],
     targets: [
         .target(
             name: "VoltBarCore",
@@ -26,7 +29,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "VoltBar",
-            dependencies: ["VoltBarCore"],
+            dependencies: [
+                "VoltBarCore",
+                .product(name: "Sparkle", package: "Sparkle")
+            ],
             path: "Sources/VoltBar",
             swiftSettings: [
                 .swiftLanguageMode(.v5)
@@ -43,7 +49,8 @@ let package = Package(
                 .linkedFramework("AppIntents"),
                 .linkedFramework("WidgetKit"),
                 .linkedFramework("Network"),
-                .linkedFramework("IOBluetooth")
+                .linkedFramework("IOBluetooth"),
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])
             ]
         ),
         .executableTarget(

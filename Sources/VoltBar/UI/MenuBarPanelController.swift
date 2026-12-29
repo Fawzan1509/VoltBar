@@ -13,6 +13,7 @@ final class MenuBarPanelController: NSObject {
     private let settings: AppSettings
     private let uiState: UIState
     private let accessibility: AccessibilityMonitor
+    private let sparkleUpdater: SparkleUpdater
     private let monitor: BatteryMonitor
     private let history: HistoryStore
     private let healthLog: HealthLogStore
@@ -39,6 +40,7 @@ final class MenuBarPanelController: NSObject {
         settings: AppSettings,
         uiState: UIState,
         accessibility: AccessibilityMonitor,
+        sparkleUpdater: SparkleUpdater,
         monitor: BatteryMonitor,
         history: HistoryStore,
         healthLog: HealthLogStore,
@@ -56,6 +58,7 @@ final class MenuBarPanelController: NSObject {
         self.settings = settings
         self.uiState = uiState
         self.accessibility = accessibility
+        self.sparkleUpdater = sparkleUpdater
         self.monitor = monitor
         self.history = history
         self.healthLog = healthLog
@@ -116,6 +119,7 @@ final class MenuBarPanelController: NSObject {
         .environmentObject(settings)
         .environmentObject(uiState)
         .environmentObject(accessibility)
+        .environmentObject(sparkleUpdater)
         .environmentObject(monitor)
         .environmentObject(history)
         .environmentObject(healthLog)

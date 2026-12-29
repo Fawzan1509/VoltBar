@@ -45,9 +45,9 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.6.0</string>
+    <string>1.7.0</string>
     <key>CFBundleVersion</key>
-    <string>9</string>
+    <string>10</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -64,9 +64,22 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     </array>
     <key>NSUserNotificationAlertStyle</key>
     <string>banner</string>
+    <key>SUFeedURL</key>
+    <string>https://github.com/Fawzan1509/VoltBar/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>RU/HBQgMGtxZEr99mOcIC9S4+JjD/DW0Ul83oC/uX5o=</string>
+    <key>SUEnableAutomaticChecks</key>
+    <false/>
 </dict>
 </plist>
 PLIST
+
+SPARKLE_SRC="$ROOT/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+if [ -d "$SPARKLE_SRC" ]; then
+    echo "==> Embedding Sparkle.framework..."
+    mkdir -p "$CONTENTS/Frameworks"
+    cp -R "$SPARKLE_SRC" "$CONTENTS/Frameworks/Sparkle.framework"
+fi
 
 if [ -f "$WIDGET_BIN" ]; then
     echo "==> Embedding VoltBarWidgets.appex..."
@@ -93,9 +106,9 @@ if [ -f "$WIDGET_BIN" ]; then
     <key>CFBundlePackageType</key>
     <string>XPC!</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.6.0</string>
+    <string>1.7.0</string>
     <key>CFBundleVersion</key>
-    <string>9</string>
+    <string>10</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSExtension</key>
@@ -189,6 +202,10 @@ try! icns.write(to: URL(fileURLWithPath: outPath))
 SWIFT
 
 echo "==> Ad-hoc code signing..."
+if [ -d "$CONTENTS/Frameworks/Sparkle.framework" ]; then
+    # Re-sign Sparkle.framework and all nested helpers/XPC services with matching ad-hoc signature.
+    codesign --force --deep --sign - "$CONTENTS/Frameworks/Sparkle.framework"
+fi
 codesign --force --sign - "$CONTENTS/MacOS/voltbar-cli"
 if [ -d "$CONTENTS/PlugIns/VoltBarWidgets.appex" ]; then
     codesign --force --sign - "$CONTENTS/PlugIns/VoltBarWidgets.appex"

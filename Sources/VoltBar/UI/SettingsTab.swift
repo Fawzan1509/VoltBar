@@ -4,6 +4,7 @@ import SwiftUI
 
 struct SettingsTab: View {
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var sparkleUpdater: SparkleUpdater
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var history: HistoryStore
     @EnvironmentObject private var healthLog: HealthLogStore
@@ -1012,87 +1013,64 @@ struct SettingsTab: View {
     }
 
     private var updateCheckRow: some View {
-        let localVersion = UpdateChecker.currentVersion()
-        return VStack(alignment: .leading, spacing: 5) {
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.7.0"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "10"
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Updates (v\(localVersion))")
+                    Text("Updates (v\(ver) · build \(build))")
                         .font(.system(size: 11.5))
-                    updateStatusCaption
+                    if sparkleUpdater.isHomebrewInstall {
+                        Text("Managed by Homebrew — use brew upgrade --cask voltbar")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(VoltPalette.onHoldAmber)
+                    } else if let notice = sparkleUpdater.homebrewNotice {
+                        Text(notice)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Powered by Sparkle 2 (EdDSA verified)")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
                 Spacer()
                 Button {
-                    guard uiState.updateCheckState != .checking else { return }
                     Haptics.alignment()
-                    uiState.updateCheckState = .checking
-                    UpdateChecker.checkNow { state in
-                        uiState.updateCheckState = state
-                    }
+                    sparkleUpdater.checkForUpdates()
                 } label: {
                     let hovered = uiState.hoveredControl == "set.update"
-                    Group {
-                        if uiState.updateCheckState == .checking {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Text("Check for Updates")
-                                .font(.system(size: 9.5, weight: .semibold))
-                        }
-                    }
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.primary.opacity(hovered ? 0.14 : 0.08), in: Capsule())
-                    .contentShape(Capsule())
+                    Text("Check for Updates…")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(hovered ? 0.14 : 0.08), in: Capsule())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .onHover { uiState.hoveredControl = $0 ? "set.update" : (uiState.hoveredControl == "set.update" ? nil : uiState.hoveredControl) }
+                .help("Check for updates via Sparkle")
+                .accessibilityLabel("Check for Updates")
             }
 
-            if case .available(_, let url) = uiState.updateCheckState {
-                Button {
-                    NSWorkspace.shared.open(url)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 10))
-                        Text("Download Release")
-                            .font(.system(size: 10, weight: .semibold))
+            if !sparkleUpdater.isHomebrewInstall {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Automatically check for updates")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text("Off by default for zero background network traffic")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.tertiary)
                     }
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(VoltPalette.selectedChipFill(colorScheme: colorScheme), in: Capsule())
-                    .overlay(Capsule().strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1))
-                    .contentShape(Capsule())
+                    Spacer()
+                    Toggle("", isOn: $sparkleUpdater.automaticallyChecksForUpdates)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.mini)
                 }
-                .buttonStyle(.plain)
             }
-        }
-    }
-
-    @ViewBuilder
-    private var updateStatusCaption: some View {
-        switch uiState.updateCheckState {
-        case .idle:
-            Text("Manual check only — zero background requests")
-                .font(.system(size: 9.5))
-                .foregroundStyle(.tertiary)
-        case .checking:
-            Text("Checking GitHub releases…")
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
-        case .upToDate(let v):
-            Text("You're up to date (v\(v))")
-                .font(.system(size: 9.5))
-                .foregroundStyle(.green)
-        case .available(let v, _):
-            Text("\(v) available")
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-        case .error(let msg):
-            Text(msg)
-                .font(.system(size: 9.5))
-                .foregroundStyle(.orange)
         }
     }
 

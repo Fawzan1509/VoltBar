@@ -10,6 +10,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
     private var settings: AppSettings!
     private var uiState: UIState!
     private var accessibility: AccessibilityMonitor!
+    private var sparkleUpdater: SparkleUpdater!
     private var history: HistoryStore!
     private var healthLog: HealthLogStore!
     private var adapterProfiles: AdapterProfileStore!
@@ -64,6 +65,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         settings.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         uiState = UIState()
         accessibility = AccessibilityMonitor()
+        sparkleUpdater = SparkleUpdater()
         history = HistoryStore()
         healthLog = HealthLogStore()
         adapterProfiles = AdapterProfileStore()
@@ -169,6 +171,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             settings: settings,
             uiState: uiState,
             accessibility: accessibility,
+            sparkleUpdater: sparkleUpdater,
             monitor: monitor,
             history: history,
             healthLog: healthLog,
