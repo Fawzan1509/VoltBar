@@ -34,6 +34,9 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle")
             ],
             path: "Sources/VoltBar",
+            resources: [
+                .process("Resources")
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ],
@@ -43,6 +46,10 @@ let package = Package(
                 .linkedFramework("Charts"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("CoreBluetooth"),
+                .linkedFramework("EventKit"),
+                .linkedFramework("CoreAudio"),
+                .linkedFramework("CoreMediaIO"),
+                .linkedFramework("CoreImage"),
                 .linkedFramework("UserNotifications"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("Carbon"),

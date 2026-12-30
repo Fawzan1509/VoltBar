@@ -36,9 +36,20 @@ public final class HardwareTelemetryReader {
            let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef],
            !list.isEmpty {
             var foundBattery = false
+            var foundUPS: [UPSDeviceInfo] = []
             for ps in list {
                 guard let desc = IOPSGetPowerSourceDescription(info, ps)?.takeUnretainedValue() as? [String: Any] else { continue }
                 let type = desc[kIOPSTypeKey] as? String ?? ""
+                if type == kIOPSUPSType {
+                    let uName = (desc[kIOPSNameKey] as? String) ?? "UPS Backup"
+                    let cur = (desc[kIOPSCurrentCapacityKey] as? Int) ?? 0
+                    let maxCap = max(1, (desc[kIOPSMaxCapacityKey] as? Int) ?? 100)
+                    let pct = max(0, min(100, Int((Double(cur) / Double(maxCap) * 100.0).rounded())))
+                    let onBatt = (desc[kIOPSPowerSourceStateKey] as? String) == kIOPSBatteryPowerValue
+                    let tte = (desc[kIOPSTimeToEmptyKey] as? Int).flatMap { $0 > 0 ? $0 : nil }
+                    foundUPS.append(UPSDeviceInfo(name: uName, percent: pct, isOnBatteryBackup: onBatt, timeToEmptyMinutes: tte))
+                    continue
+                }
                 if type != kIOPSInternalBatteryType { continue }
                 foundBattery = true
                 if let cur = desc[kIOPSCurrentCapacityKey] as? Int,
@@ -55,8 +66,8 @@ public final class HardwareTelemetryReader {
                 if let ttf = desc[kIOPSTimeToFullChargeKey] as? Int, ttf > 0 {
                     snap.timeToFullMinutes = ttf
                 }
-                break
             }
+            snap.upsDevices = foundUPS
             snap.hasBattery = foundBattery
         } else {
             snap.hasBattery = false

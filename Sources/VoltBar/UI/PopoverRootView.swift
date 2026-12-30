@@ -97,9 +97,13 @@ struct PopoverRootView: View {
                 localSync.stopBrowsing()
             }
             if newTab == .power {
-                hardwareContext.refresh()
-                sleepBlockers.refresh()
-                if settings.showSsdHealth {
+                if settings.modUsbPower {
+                    hardwareContext.refresh()
+                }
+                if settings.modSleepBlockers {
+                    sleepBlockers.refresh()
+                }
+                if settings.showSsdHealth && settings.modSsdSmart {
                     nvmeReader.refreshIfNeeded(force: false)
                 }
                 if uiState.popoverVisible {
@@ -340,6 +344,14 @@ struct PopoverRootView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+                if settings.demoModeEnabled {
+                    Text("DEMO")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.orange.opacity(0.16), in: Capsule())
+                }
             }
 
             Spacer()

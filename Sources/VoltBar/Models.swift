@@ -288,11 +288,77 @@ struct AdapterProfile: Codable, Identifiable, Equatable {
     var avgChargeTempCount: Int
     var sessionCount: Int
     var lastUsed: Date
+    var minVoltageV: Double? = nil
+    var avgVoltageSumV: Double? = nil
+    var avgVoltageCount: Int? = nil
+    var throttleDipCount: Int? = nil
 
     var avgChargeTempC: Double? {
         guard avgChargeTempCount > 0 else { return nil }
         return avgChargeTempSumC / Double(avgChargeTempCount)
     }
+
+    var avgInputVoltageV: Double? {
+        guard let sum = avgVoltageSumV, let cnt = avgVoltageCount, cnt > 0 else { return nil }
+        return sum / Double(cnt)
+    }
+
+    var stabilityGrade: (grade: String, summary: String) {
+        let ratio = ratedWatts > 0 ? (peakObservedW / Double(ratedWatts)) : 0
+        let avgV = avgInputVoltageV ?? 0
+        let minV = minVoltageV ?? avgV
+        let sag = avgV > 5.0 ? max(0, (avgV - minV) / avgV) : 0
+        let dips = throttleDipCount ?? 0
+
+        if ratedWatts >= 90 && peakObservedW > 10 && peakObservedW <= 62 {
+            return ("C", "Capped at 60W · check cable")
+        }
+        if sag > 0.14 || dips >= 6 {
+            return ("D", "Voltage sag / throttling")
+        }
+        if sag > 0.08 || dips >= 3 {
+            return ("B", String(format: "Minor sag · %.1fV avg", avgV))
+        }
+        if avgV > 5.0 && ratio >= 0.65 && dips == 0 {
+            return ("A+", String(format: "Rock-solid %.1fV", avgV))
+        }
+        if avgV > 5.0 && ratio >= 0.45 {
+            return ("A", String(format: "Stable %.1fV", avgV))
+        }
+        if peakObservedW < 10 && sessionCount <= 1 {
+            return ("B", "Collecting data")
+        }
+        return ("A", "Normal delivery")
+    }
+}
+
+enum PushProviderPreset: String, CaseIterable, Codable, Identifiable {
+    case ntfy = "ntfy.sh"
+    case telegram = "Telegram Bot"
+    case discord = "Discord Webhook"
+    case pushover = "Pushover"
+
+    var id: String { rawValue }
+    var title: String { rawValue }
+}
+
+enum PushEventKey: String, CaseIterable, Codable, Identifiable {
+    case unplug80 = "Unplug Target"
+    case clamshellHeat = "Clamshell Overheat"
+    case critical = "Critical Battery"
+    case fullyCharged = "Fully Charged"
+    case drainOnAC = "Drain on AC"
+
+    var id: String { rawValue }
+    var title: String { rawValue }
+}
+
+enum InterfaceMode: String, CaseIterable, Identifiable {
+    case simple
+    case pro
+
+    var id: String { rawValue }
+    var title: String { self == .simple ? "Simple" : "Pro" }
 }
 
 enum UpdateCheckState: Equatable {
@@ -708,6 +774,7 @@ struct BatterySnapshot: Equatable {
 
     var adapter: PowerAdapterInfo?
     var usbPDRails: [USBPDRail] = []
+    var upsDevices: [UPSDeviceInfo] = []
     var powerTelemetry: PowerTelemetryInfo?
     var cellVoltages: CellVoltageInfo?
     var lifetimeStats: LifetimeStats?
@@ -939,6 +1006,31 @@ struct BatterySnapshot: Equatable {
         return isCharging ? "Full ~\(clock)" : "Empty ~\(clock)"
     }
 
+    /// Piecewise CC (up to 80%) + exponential CV taper (80% -> 100%) projection for "Leave By" calculator.
+    func leaveByProjection(minutes: Int) -> (targetPercent: Int, targetClock: String, needsFasterCharger: Bool)? {
+        guard hasBattery, isPluggedIn, isCharging, percent < 100 else { return nil }
+        let chargeW = max(1.0, batteryPowerW > 0.5 ? batteryPowerW : (ewmaChargeW ?? 15.0))
+        let maxCap = max(500, rawMaxCapacitymAh > 0 ? rawMaxCapacitymAh : (nominalCapacitymAh > 0 ? nominalCapacitymAh : designCapacitymAh))
+        let maxWh = Double(maxCap) * (effectiveVoltageV > 5.0 ? effectiveVoltageV : 11.4) / 1000.0
+        let hrs = Double(max(5, minutes)) / 60.0
+
+        var simPct = Double(percent)
+        let steps = max(10, minutes)
+        let dt = hrs / Double(steps)
+        for _ in 0..<steps {
+            if simPct >= 100.0 { break }
+            // Full CC rate up to 80%, smooth exponential taper above 80%
+            let taperFactor = simPct < 80.0 ? 1.0 : max(0.22, exp(-0.08 * (simPct - 80.0)))
+            let addedWh = chargeW * taperFactor * dt
+            simPct = min(100.0, simPct + (addedWh / maxWh) * 100.0)
+        }
+        let target = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        let clock = target.formatted(.dateTime.hour().minute())
+        let outPct = Int(simPct.rounded())
+        let slowBrick = percent < 80 && outPct < 80 && (adapter?.watts ?? 0) < 60
+        return (outPct, clock, slowBrick)
+    }
+
     private func formatDuration(_ minutes: Int) -> String {
         let h = minutes / 60
         let m = minutes % 60
@@ -1033,6 +1125,16 @@ final class UIState: ObservableObject {
     @Published var fansThermalsExpanded: Bool = true
     @Published var recentChargesExpanded: Bool = false
     @Published var copiedIntegrationSnippet: String? = nil
+    @Published var whatIfWatts: Double = 14.0
+    @Published var whatIfCustomized: Bool = false
+    @Published var showBatteryAuditSheet: Bool = false
+    @Published var selectedCurveIDs: [UUID] = []
+    @Published var pushTestStatus: String? = nil
+    @Published var menuBarMeasuredWidthPt: CGFloat = 0
+    @Published var showOnboardingRequested: Bool = false
+    @Published var leaveByMinutes: Int = 30
+    @Published var modulesExpanded: Bool = false
+    @Published var copiedShellSnippet: String? = nil
 }
 
 final class AppSettings: ObservableObject {
@@ -1309,6 +1411,74 @@ final class AppSettings: ObservableObject {
     @Published var soundCueRuleTriggered: SoundCueOption {
         didSet { defaults.set(soundCueRuleTriggered.rawValue, forKey: "vb.soundCueRuleTriggered") }
     }
+    @Published var companionServerEnabled: Bool {
+        didSet { defaults.set(companionServerEnabled, forKey: "vb.companionServerEnabled") }
+    }
+    @Published var companionServerPort: Int {
+        didSet { defaults.set(companionServerPort, forKey: "vb.companionServerPort") }
+    }
+    @Published var companionServerPinEnabled: Bool {
+        didSet { defaults.set(companionServerPinEnabled, forKey: "vb.companionServerPinEnabled") }
+    }
+    @Published var companionServerPin: String {
+        didSet { defaults.set(companionServerPin, forKey: "vb.companionServerPin") }
+    }
+    @Published var hasCompletedOnboarding: Bool {
+        didSet { defaults.set(hasCompletedOnboarding, forKey: "vb.hasCompletedOnboarding") }
+    }
+    @Published var lowPowerShortcutName: String {
+        didSet { defaults.set(lowPowerShortcutName, forKey: "vb.lowPowerShortcutName") }
+    }
+    @Published var pushPreset: PushProviderPreset {
+        didSet { defaults.set(pushPreset.rawValue, forKey: "vb.pushPreset") }
+    }
+    @Published var pushEndpointOrTopic: String {
+        didSet { defaults.set(pushEndpointOrTopic, forKey: "vb.pushEndpointOrTopic") }
+    }
+    @Published var pushToken: String {
+        didSet { defaults.set(pushToken, forKey: "vb.pushToken") }
+    }
+    @Published var pushChatOrUserID: String {
+        didSet { defaults.set(pushChatOrUserID, forKey: "vb.pushChatOrUserID") }
+    }
+    @Published var pushEnabledEvents: [String] {
+        didSet { defaults.set(pushEnabledEvents, forKey: "vb.pushEnabledEvents") }
+    }
+    @Published var interfaceMode: InterfaceMode {
+        didSet { defaults.set(interfaceMode.rawValue, forKey: "vb.interfaceMode") }
+    }
+    @Published var modSsdSmart: Bool { didSet { defaults.set(modSsdSmart, forKey: "vb.module.ssdSmart") } }
+    @Published var modPdoRails: Bool { didSet { defaults.set(modPdoRails, forKey: "vb.module.pdoRails") } }
+    @Published var modSleepBlockers: Bool { didSet { defaults.set(modSleepBlockers, forKey: "vb.module.sleepBlockers") } }
+    @Published var modUsbPower: Bool { didSet { defaults.set(modUsbPower, forKey: "vb.module.usbPower") } }
+    @Published var modFansThermals: Bool { didSet { defaults.set(modFansThermals, forKey: "vb.module.fansThermals") } }
+    @Published var modAbBenchmark: Bool { didSet { defaults.set(modAbBenchmark, forKey: "vb.module.abBenchmark") } }
+    @Published var modRulesEngine: Bool { didSet { defaults.set(modRulesEngine, forKey: "vb.module.rulesEngine") } }
+    @Published var modCompanionServer: Bool { didSet { defaults.set(modCompanionServer, forKey: "vb.module.companionServer") } }
+    @Published var modCliAndShellCache: Bool { didSet { defaults.set(modCliAndShellCache, forKey: "vb.module.cliAndShellCache") } }
+    @Published var calendarNudgeEnabled: Bool { didSet { defaults.set(calendarNudgeEnabled, forKey: "vb.calendarNudgeEnabled") } }
+    @Published var calendarNudgeLeadMinutes: Int { didSet { defaults.set(calendarNudgeLeadMinutes, forKey: "vb.calendarNudgeLeadMinutes") } }
+    @Published var calendarNudgeBatteryThreshold: Int { didSet { defaults.set(calendarNudgeBatteryThreshold, forKey: "vb.calendarNudgeBatteryThreshold") } }
+    @Published var thermalThrottleAlertEnabled: Bool { didSet { defaults.set(thermalThrottleAlertEnabled, forKey: "vb.thermalThrottleAlertEnabled") } }
+    @Published var storageHelperActive: Bool { didSet { defaults.set(storageHelperActive, forKey: "vb.storageHelperActive") } }
+    @Published var shellCacheEnabled: Bool { didSet { defaults.set(shellCacheEnabled, forKey: "vb.shellCacheEnabled") } }
+    @Published var iCloudSyncEnabled: Bool { didSet { defaults.set(iCloudSyncEnabled, forKey: "vb.iCloudSyncEnabled") } }
+
+    func applyWorkspacePreset(_ mode: InterfaceMode) {
+        interfaceMode = mode
+        let on = (mode == .pro)
+        modSsdSmart = on
+        modPdoRails = on
+        modSleepBlockers = on
+        modUsbPower = on
+        modFansThermals = on
+        modAbBenchmark = on
+        modRulesEngine = on
+        modCompanionServer = on
+        modCliAndShellCache = on
+    }
+    /// Session-only Privacy Demo Mode flag (never mutates persisted user device names).
+    @Published var demoModeEnabled: Bool = false
     @Published var globalHotkey: GlobalHotkeyOption {
         didSet {
             defaults.set(globalHotkey.rawValue, forKey: "vb.globalHotkey")
@@ -1433,6 +1603,24 @@ final class AppSettings: ObservableObject {
             "vb.soundCueUnplugTarget": SoundCueOption.tink.rawValue,
             "vb.soundCueCritical": SoundCueOption.hero.rawValue,
             "vb.soundCueRuleTriggered": SoundCueOption.pop.rawValue,
+            "vb.companionServerEnabled": false,
+            "vb.companionServerPort": 8472,
+            "vb.companionServerPinEnabled": true,
+            "vb.companionServerPin": String(format: "%04d", Int.random(in: 1000...9999)),
+            "vb.hasCompletedOnboarding": false,
+            "vb.lowPowerShortcutName": "Toggle Low Power Mode",
+            "vb.pushPreset": PushProviderPreset.ntfy.rawValue,
+            "vb.pushEndpointOrTopic": "",
+            "vb.pushToken": "",
+            "vb.pushChatOrUserID": "",
+            "vb.pushEnabledEvents": [PushEventKey.unplug80.rawValue, PushEventKey.clamshellHeat.rawValue, PushEventKey.critical.rawValue],
+            "vb.calendarNudgeEnabled": false,
+            "vb.calendarNudgeLeadMinutes": 35,
+            "vb.calendarNudgeBatteryThreshold": 35,
+            "vb.thermalThrottleAlertEnabled": true,
+            "vb.storageHelperActive": false,
+            "vb.shellCacheEnabled": false,
+            "vb.iCloudSyncEnabled": false,
             "vb.showClockTimeEstimate": true,
             "vb.floatingHudAlertsEnabled": false,
             "vb.menuBarAutoExpand": false,
@@ -1561,7 +1749,61 @@ final class AppSettings: ObservableObject {
         self.soundCuePlugIn = SoundCueOption(rawValue: defaults.string(forKey: "vb.soundCuePlugIn") ?? "") ?? .glass
         self.soundCueUnplugTarget = SoundCueOption(rawValue: defaults.string(forKey: "vb.soundCueUnplugTarget") ?? "") ?? .tink
         self.soundCueCritical = SoundCueOption(rawValue: defaults.string(forKey: "vb.soundCueCritical") ?? "") ?? .hero
+        let hadPriorSettings = defaults.dictionaryRepresentation().keys.contains { $0.hasPrefix("vb.") && $0 != "vb.hasCompletedOnboarding" && $0 != "vb.companionServerPin" && $0 != "vb.interfaceMode" }
+        // Fresh installs default to Simple; existing upgraders default smoothly to Pro.
+        let resolvedMode: InterfaceMode
+        if let rawMode = defaults.string(forKey: "vb.interfaceMode"), let m = InterfaceMode(rawValue: rawMode) {
+            resolvedMode = m
+        } else {
+            resolvedMode = hadPriorSettings ? .pro : .simple
+            defaults.set(resolvedMode.rawValue, forKey: "vb.interfaceMode")
+        }
+        self.interfaceMode = resolvedMode
+        let proDefault = (resolvedMode == .pro)
+        self.modSsdSmart = (defaults.object(forKey: "vb.module.ssdSmart") as? Bool) ?? proDefault
+        self.modPdoRails = (defaults.object(forKey: "vb.module.pdoRails") as? Bool) ?? proDefault
+        self.modSleepBlockers = (defaults.object(forKey: "vb.module.sleepBlockers") as? Bool) ?? proDefault
+        self.modUsbPower = (defaults.object(forKey: "vb.module.usbPower") as? Bool) ?? proDefault
+        self.modFansThermals = (defaults.object(forKey: "vb.module.fansThermals") as? Bool) ?? proDefault
+        self.modAbBenchmark = (defaults.object(forKey: "vb.module.abBenchmark") as? Bool) ?? proDefault
+        self.modRulesEngine = (defaults.object(forKey: "vb.module.rulesEngine") as? Bool) ?? proDefault
+        self.modCompanionServer = (defaults.object(forKey: "vb.module.companionServer") as? Bool) ?? proDefault
+        self.modCliAndShellCache = (defaults.object(forKey: "vb.module.cliAndShellCache") as? Bool) ?? proDefault
+        self.calendarNudgeEnabled = defaults.bool(forKey: "vb.calendarNudgeEnabled")
+        let lead = defaults.integer(forKey: "vb.calendarNudgeLeadMinutes")
+        self.calendarNudgeLeadMinutes = lead > 0 ? lead : 35
+        let calBatt = defaults.integer(forKey: "vb.calendarNudgeBatteryThreshold")
+        self.calendarNudgeBatteryThreshold = calBatt > 0 ? calBatt : 35
+        self.thermalThrottleAlertEnabled = (defaults.object(forKey: "vb.thermalThrottleAlertEnabled") as? Bool) ?? true
+        self.storageHelperActive = defaults.bool(forKey: "vb.storageHelperActive")
+        self.shellCacheEnabled = defaults.bool(forKey: "vb.shellCacheEnabled")
+        self.iCloudSyncEnabled = defaults.bool(forKey: "vb.iCloudSyncEnabled")
         self.soundCueRuleTriggered = SoundCueOption(rawValue: defaults.string(forKey: "vb.soundCueRuleTriggered") ?? "") ?? .pop
+        self.companionServerEnabled = defaults.bool(forKey: "vb.companionServerEnabled")
+        let cp = defaults.integer(forKey: "vb.companionServerPort")
+        self.companionServerPort = (1024...65535).contains(cp) ? cp : 8472
+        self.companionServerPinEnabled = defaults.bool(forKey: "vb.companionServerPinEnabled")
+        let existingPin = defaults.string(forKey: "vb.companionServerPin") ?? ""
+        if existingPin.count == 4 {
+            self.companionServerPin = existingPin
+        } else {
+            let gen = String(format: "%04d", Int.random(in: 1000...9999))
+            defaults.set(gen, forKey: "vb.companionServerPin")
+            self.companionServerPin = gen
+        }
+        // Auto-skip onboarding for returning users upgrading from older VoltBar builds.
+        if defaults.object(forKey: "vb.hasCompletedOnboarding") == nil && hadPriorSettings {
+            defaults.set(true, forKey: "vb.hasCompletedOnboarding")
+            self.hasCompletedOnboarding = true
+        } else {
+            self.hasCompletedOnboarding = defaults.bool(forKey: "vb.hasCompletedOnboarding")
+        }
+        self.lowPowerShortcutName = defaults.string(forKey: "vb.lowPowerShortcutName") ?? "Toggle Low Power Mode"
+        self.pushPreset = PushProviderPreset(rawValue: defaults.string(forKey: "vb.pushPreset") ?? "") ?? .ntfy
+        self.pushEndpointOrTopic = defaults.string(forKey: "vb.pushEndpointOrTopic") ?? ""
+        self.pushToken = defaults.string(forKey: "vb.pushToken") ?? ""
+        self.pushChatOrUserID = defaults.string(forKey: "vb.pushChatOrUserID") ?? ""
+        self.pushEnabledEvents = defaults.stringArray(forKey: "vb.pushEnabledEvents") ?? [PushEventKey.unplug80.rawValue, PushEventKey.clamshellHeat.rawValue, PushEventKey.critical.rawValue]
         if let rawHK = defaults.string(forKey: "vb.globalHotkey"),
            let opt = GlobalHotkeyOption(rawValue: rawHK) {
             self.globalHotkey = opt

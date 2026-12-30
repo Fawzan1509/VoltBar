@@ -1,8 +1,23 @@
 import Foundation
 
 public enum VoltBarVersion {
-    public static let marketing = "2.1.0"
-    public static let build = "14"
+    public static let marketing = "2.3.0"
+    public static let build = "16"
+}
+
+public struct UPSDeviceInfo: Codable, Identifiable, Equatable {
+    public var id: String { name }
+    public var name: String
+    public var percent: Int
+    public var isOnBatteryBackup: Bool
+    public var timeToEmptyMinutes: Int?
+
+    public init(name: String, percent: Int, isOnBatteryBackup: Bool, timeToEmptyMinutes: Int? = nil) {
+        self.name = name
+        self.percent = percent
+        self.isOnBatteryBackup = isOnBatteryBackup
+        self.timeToEmptyMinutes = timeToEmptyMinutes
+    }
 }
 
 public struct USBPDRail: Codable, Identifiable, Equatable {
@@ -245,6 +260,7 @@ public struct CoreBatteryReading {
 
     public var adapter: CoreAdapterInfo?
     public var usbPDRails: [USBPDRail] = []
+    public var upsDevices: [UPSDeviceInfo] = []
     public var powerTelemetry: PowerTelemetryInfo?
     public var cellVoltages: CellVoltageInfo?
     public var lifetimeStats: LifetimeStats?

@@ -45,9 +45,9 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.1.0</string>
+    <string>2.3.0</string>
     <key>CFBundleVersion</key>
-    <string>14</string>
+    <string>16</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
@@ -68,7 +68,11 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>VoltBar passively listens for Bluetooth battery broadcasts from AirPods and accessories to display their levels in the Devices tab.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>VoltBar optionally shares read-only battery status with your other Macs on the same local Wi-Fi network using Bonjour.</string>
+    <string>VoltBar uses your local network to sync battery telemetry with nearby Macs and serve the optional local Companion Dashboard.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>VoltBar optionally checks upcoming meetings to remind you to plug in before a call when your battery is low.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>VoltBar optionally checks upcoming meetings to remind you to plug in before a call when your battery is low.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_voltbar._tcp</string>
@@ -117,9 +121,9 @@ if [ -f "$WIDGET_BIN" ]; then
     <key>CFBundlePackageType</key>
     <string>XPC!</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.1.0</string>
+    <string>2.3.0</string>
     <key>CFBundleVersion</key>
-    <string>14</string>
+    <string>16</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSExtension</key>
@@ -130,6 +134,10 @@ if [ -f "$WIDGET_BIN" ]; then
 </dict>
 </plist>
 WPLIST
+fi
+
+if [ -d "$BIN_DIR/VoltBar_VoltBar.bundle" ]; then
+    cp -R "$BIN_DIR/VoltBar_VoltBar.bundle" "$CONTENTS/Resources/VoltBar_VoltBar.bundle"
 fi
 
 echo "==> Generating minimalist AppIcon.icns..."

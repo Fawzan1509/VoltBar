@@ -14,6 +14,9 @@ struct SettingsTab: View {
     @EnvironmentObject private var sessionApps: SessionAppTracker
     @EnvironmentObject private var webhooks: WebhookManager
     @EnvironmentObject private var automationEngine: AutomationEngine
+    @EnvironmentObject private var companionServer: CompanionServer
+    @EnvironmentObject private var calendarNudge: CalendarNudgeManager
+    @EnvironmentObject private var cloudSync: CloudSettingsSync
     @EnvironmentObject private var uiState: UIState
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var searchFocused: Bool
@@ -100,9 +103,13 @@ struct SettingsTab: View {
             VoltCard(cornerRadius: 14, padding: 12) {
                 VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 6) {
+                    HStack {
                         Text("Display Style")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
+                        Spacer()
+                        menuBarWidthBadge
+                    }
                         LazyVGrid(columns: [
                             GridItem(.flexible(), spacing: 6),
                             GridItem(.flexible(), spacing: 6),
@@ -491,6 +498,43 @@ struct SettingsTab: View {
                             .controlSize(.mini)
                     }
 
+                    HStack {
+                        Text("Thermal Throttling Alert")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.thermalThrottleAlertEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Calendar Meeting Nudge")
+                                .font(.system(size: 11.5))
+                            Text("Reminds before events when ≤\(settings.calendarNudgeBatteryThreshold)%")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { settings.calendarNudgeEnabled },
+                            set: { on in
+                                if on {
+                                    calendarNudge.requestAccessAndEnable { granted in
+                                        settings.calendarNudgeEnabled = granted
+                                    }
+                                } else {
+                                    settings.calendarNudgeEnabled = false
+                                }
+                            }
+                        ))
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                    }
+
                     Divider().opacity(0.4)
                     HStack {
                         Text("Nearby Mac Alerts (≥95% / <15%)")
@@ -799,8 +843,12 @@ struct SettingsTab: View {
             }
             }
 
-            if matches("devices sync airpods bonjour local network usb ios") {
+            if matches("devices sync airpods bonjour local network usb ios companion iphone qr pin icloud") {
             SectionLabel(text: "Devices & Sync")
+            if settings.modCompanionServer {
+                companionDashboardCard
+            }
+            iCloudSyncCard
             VoltCard(cornerRadius: 14, padding: 12) {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
@@ -853,8 +901,9 @@ struct SettingsTab: View {
             }
             }
 
-            if matches("automation webhooks scripts smart plug home assistant shelly homekit keep awake apps rules shortcuts") {
+            if settings.modRulesEngine && matches("automation webhooks scripts smart plug home assistant shelly homekit keep awake apps rules shortcuts push ntfy telegram discord pushover") {
                 SectionLabel(text: "Automations")
+                pushNotificationsCard
                 smartPlugCard
                 autoKeepAwakeAppsCard
                 chargingRulesCard
@@ -871,8 +920,9 @@ struct SettingsTab: View {
                 energySettingsCard
             }
 
-            if matches("integrations cli json sketchybar raycast stream deck") {
+            if settings.modCliAndShellCache && matches("integrations cli json sketchybar raycast stream deck shell prompt starship fish zsh tmux cache") {
                 SectionLabel(text: "Integrations & CLI")
+                shellPromptCacheCard
                 integrationsCard
             }
 
@@ -881,8 +931,9 @@ struct SettingsTab: View {
                 overviewLayoutCard
             }
 
-            if matches("general capacity unit time estimate clock haptics hotkey cli sparkle update backup diagnostics launch login ssd reset clear maintenance") {
+            if matches("general workspace simple pro modules capacity unit time estimate clock haptics hotkey cli sparkle update backup diagnostics launch login ssd reset clear maintenance") {
             SectionLabel(text: "General")
+            workspaceModeCard
             VoltCard(cornerRadius: 14, padding: 12) {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
@@ -1000,6 +1051,40 @@ struct SettingsTab: View {
 
                     Divider().opacity(0.4)
                     updateCheckRow
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Privacy Demo Mode (⌘⇧D)")
+                                .font(.system(size: 11.5))
+                            Text("Masks nearby Mac, device, charger & IP names")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.demoModeEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+
+                    HStack {
+                        Text("Welcome Guide")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Button {
+                            Haptics.alignment()
+                            uiState.showOnboardingRequested = true
+                        } label: {
+                            Text("Replay Guide")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(Color.primary.opacity(0.08), in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     Divider().opacity(0.4)
                     HStack {
@@ -1194,6 +1279,345 @@ struct SettingsTab: View {
                 Text(msg)
                     .font(.system(size: 9.5))
                     .foregroundStyle(.green)
+            }
+        }
+    }
+
+    private var workspaceModeCard: some View {
+        VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Workspace Mode")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { settings.interfaceMode },
+                        set: { settings.applyWorkspacePreset($0) }
+                    )) {
+                        ForEach(InterfaceMode.allCases) { m in
+                            Text(m.title).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 136)
+                }
+
+                Button {
+                    Haptics.alignment()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        uiState.modulesExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: uiState.modulesExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text("Modules")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if uiState.modulesExpanded {
+                    VStack(spacing: 5) {
+                        moduleToggle("SSD Health (NVMe SMART)", isOn: $settings.modSsdSmart)
+                        moduleToggle("USB-PD Rails & Stress Test", isOn: $settings.modPdoRails)
+                        moduleToggle("Sleep Blocker Inspector", isOn: $settings.modSleepBlockers)
+                        moduleToggle("Connected USB Power", isOn: $settings.modUsbPower)
+                        moduleToggle("Fans, Thermals & CPU Ceiling", isOn: $settings.modFansThermals)
+                        moduleToggle("60s A/B Power Benchmark", isOn: $settings.modAbBenchmark)
+                        moduleToggle("Automation Rules & Push", isOn: $settings.modRulesEngine)
+                        moduleToggle("Local Companion Server", isOn: $settings.modCompanionServer)
+                        moduleToggle("CLI & Shell Prompt Cache", isOn: $settings.modCliAndShellCache)
+                    }
+                }
+            }
+        }
+    }
+
+    private func moduleToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.primary)
+            Spacer()
+            Toggle("", isOn: isOn)
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.mini)
+        }
+    }
+
+    private var iCloudSyncCard: some View {
+        VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("iCloud Settings Sync")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    Toggle("", isOn: $settings.iCloudSyncEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                        .disabled(!cloudSync.isEntitlementAvailable)
+                }
+                if !cloudSync.isEntitlementAvailable {
+                    Text("Requires signed Apple Development build with iCloud Key-Value entitlement — use Config Preset Export/Import meanwhile.")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+
+    private var shellPromptCacheCard: some View {
+        let snippets: [(String, String, String)] = [
+            ("Starship", "starship", "command = \"cat ~/Library/Caches/VoltBar/prompt.txt 2>/dev/null\""),
+            ("Oh-My-Zsh", "zsh", "RPROMPT='$(cat ~/Library/Caches/VoltBar/prompt.txt 2>/dev/null)'"),
+            ("Fish", "fish", "cat ~/Library/Caches/VoltBar/prompt.txt 2>/dev/null"),
+            ("tmux", "tmux", "set -g status-right '#(cat ~/Library/Caches/VoltBar/prompt.txt 2>/dev/null)'")
+        ]
+        return VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Shell Prompt Cache")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Atomic 0600 write to ~/Library/Caches/VoltBar/")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $settings.shellCacheEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                }
+                if settings.shellCacheEnabled {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
+                        ForEach(snippets, id: \.1) { title, key, code in
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(code, forType: .string)
+                                uiState.copiedShellSnippet = key
+                            } label: {
+                                Text(uiState.copiedShellSnippet == key ? "Copied \(title)" : title)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 4)
+                                    .background(Color.primary.opacity(0.07), in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var menuBarWidthBadge: some View {
+        let w = Int(uiState.menuBarMeasuredWidthPt.rounded())
+        let text: String
+        let color: Color
+        if w <= 0 {
+            return AnyView(EmptyView())
+        } else if w <= 55 {
+            text = "\(w) pt · Notch-Safe"
+            color = .green
+        } else if w <= 95 {
+            text = "\(w) pt · Medium"
+            color = VoltPalette.onHoldAmber
+        } else {
+            text = "\(w) pt · Wide"
+            color = VoltPalette.coralRed
+        }
+        return AnyView(
+            Text(text)
+                .font(.system(size: 9, weight: .semibold, design: .rounded))
+                .foregroundStyle(color)
+                .monospacedDigit()
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(color.opacity(0.14), in: Capsule())
+                .help(w > 95 ? "Wide readout may hide behind a 14\" MacBook notch" : "Measured width of your live menu bar item")
+        )
+    }
+
+    private var companionDashboardCard: some View {
+        VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Local Companion Dashboard")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Read-only iPhone Safari dashboard on LAN")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $settings.companionServerEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                }
+
+                if settings.companionServerEnabled {
+                    HStack(spacing: 8) {
+                        Text("Port")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        TextField("8472", value: $settings.companionServerPort, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 66)
+                            .font(.system(size: 10))
+                        Spacer()
+                        Toggle("4-digit PIN", isOn: $settings.companionServerPinEnabled)
+                            .toggleStyle(.switch)
+                            .font(.system(size: 10))
+                            .controlSize(.mini)
+                    }
+
+                    if settings.companionServerPinEnabled {
+                        HStack {
+                            Text("PIN: \(settings.companionServerPin)")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            Spacer()
+                            Button {
+                                settings.companionServerPin = String(format: "%04d", Int.random(in: 1000...9999))
+                            } label: {
+                                Text("Regenerate")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.primary.opacity(0.08), in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    HStack(alignment: .center, spacing: 10) {
+                        if let qr = companionServer.qrCodeImage() {
+                            Image(nsImage: qr)
+                                .interpolation(.none)
+                                .resizable()
+                                .frame(width: 68, height: 68)
+                                .padding(4)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(companionServer.ipURLString)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .lineLimit(1)
+                            Text(companionServer.hostnameURLString)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(companionServer.ipURLString, forType: .string)
+                            } label: {
+                                Text("Copy URL")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.primary.opacity(0.08), in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if let err = companionServer.lastError {
+                        Text(err)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+        }
+    }
+
+    private var pushNotificationsCard: some View {
+        VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("iPhone Push Presets")
+                    .font(.system(size: 11.5, weight: .semibold))
+
+                Picker("Provider", selection: $settings.pushPreset) {
+                    ForEach(PushProviderPreset.allCases) { p in
+                        Text(p.title).tag(p)
+                    }
+                }
+                .font(.system(size: 10.5))
+
+                if settings.pushPreset == .ntfy || settings.pushPreset == .discord {
+                    TextField(settings.pushPreset == .ntfy ? "ntfy topic or https://ntfy.sh/topic" : "Discord Webhook URL", text: $settings.pushEndpointOrTopic)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 9.5))
+                } else {
+                    TextField(settings.pushPreset == .telegram ? "Bot Token" : "App Token", text: $settings.pushToken)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 9.5))
+                    TextField(settings.pushPreset == .telegram ? "Chat ID" : "User Key", text: $settings.pushChatOrUserID)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 9.5))
+                }
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 4) {
+                    ForEach(PushEventKey.allCases) { ev in
+                        let on = settings.pushEnabledEvents.contains(ev.rawValue)
+                        Toggle(ev.title, isOn: Binding(
+                            get: { on },
+                            set: { val in
+                                if val && !settings.pushEnabledEvents.contains(ev.rawValue) {
+                                    settings.pushEnabledEvents.append(ev.rawValue)
+                                } else if !val {
+                                    settings.pushEnabledEvents.removeAll { $0 == ev.rawValue }
+                                }
+                            }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 9.5))
+                    }
+                }
+
+                HStack {
+                    Button {
+                        Haptics.alignment()
+                        uiState.pushTestStatus = "Sending…"
+                        webhooks.sendPush(
+                            preset: settings.pushPreset,
+                            endpointOrTopic: settings.pushEndpointOrTopic,
+                            token: settings.pushToken,
+                            chatOrUserID: settings.pushChatOrUserID,
+                            title: "VoltBar Test",
+                            message: "Push notifications are connected (\(monitor.snapshot.percent)%)."
+                        ) { msg in
+                            uiState.pushTestStatus = msg
+                        }
+                    } label: {
+                        Text("Send Test Notification")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+                    if let st = uiState.pushTestStatus {
+                        Text(st)
+                            .font(.system(size: 9))
+                            .foregroundStyle(st.hasPrefix("OK") ? .green : .secondary)
+                            .lineLimit(1)
+                    }
+                }
             }
         }
     }
@@ -1864,8 +2288,8 @@ struct SettingsTab: View {
     }
 
     private var updateCheckRow: some View {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.1.0"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "14"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.3.0"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "16"
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {

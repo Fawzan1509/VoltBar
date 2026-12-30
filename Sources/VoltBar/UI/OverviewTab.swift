@@ -8,6 +8,8 @@ struct OverviewTab: View {
     @EnvironmentObject private var uiState: UIState
     @EnvironmentObject private var accessibility: AccessibilityMonitor
     @EnvironmentObject private var sleepTracker: SleepDrainTracker
+    @EnvironmentObject private var history: HistoryStore
+    @EnvironmentObject private var spikeExplainer: SpikeExplainer
     @EnvironmentObject private var keepAwake: KeepAwakeManager
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,6 +32,28 @@ struct OverviewTab: View {
                 welcomeStrip
             }
             heroCard
+            if let spike = spikeExplainer.activeExplanation {
+                spikeBanner(spike)
+            }
+            if snap.isPluggedIn && snap.isCharging && snap.percent < 100 {
+                leaveByCard
+            }
+            if let forecast = weekdayPatternForecast {
+                HStack(spacing: 5) {
+                    Image(systemName: "calendar.day.timeline.left")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                    Text(forecast)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(captionColor)
+                        .monospacedDigit()
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 4)
+            }
+            if !spikeExplainer.displayBadges.isEmpty {
+                displayImpactRow
+            }
             metricsGrid
             ForEach(settings.visibleOrderedOverviewCards) { card in
                 overviewLowerCard(card)
@@ -148,6 +172,116 @@ struct OverviewTab: View {
         case .keepAwake:
             keepAwakeCard
         }
+    }
+
+    private var leaveByCard: some View {
+        let proj = snap.leaveByProjection(minutes: uiState.leaveByMinutes)
+        return VoltCard(cornerRadius: VoltBarMetrics.cardRadius, padding: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("Leave By", systemImage: "figure.walk.departure")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    if let proj {
+                        Text("By \(proj.targetClock) → ~\(proj.targetPercent)%")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(proj.targetPercent >= 80 ? Color.green : Color.primary)
+                            .monospacedDigit()
+                    }
+                }
+                HStack(spacing: 5) {
+                    ForEach([15, 30, 45, 60], id: \.self) { m in
+                        let sel = uiState.leaveByMinutes == m
+                        Button {
+                            Haptics.alignment()
+                            uiState.leaveByMinutes = m
+                        } label: {
+                            Text(m == 60 ? "1h" : "\(m)m")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .foregroundStyle(sel ? Color.accentColor : Color.primary)
+                                .background(sel ? VoltPalette.selectedChipFill(colorScheme: colorScheme) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if let proj, proj.needsFasterCharger {
+                    Text("Swap to a 65W+ charger to reach 80% in time.")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(VoltPalette.onHoldAmber)
+                }
+            }
+        }
+    }
+
+    private var weekdayPatternForecast: String? {
+        guard !snap.isPluggedIn, snap.hasBattery, snap.currentChargemAh > 0 else { return nil }
+        let cal = Calendar.current
+        let today = cal.component(.weekday, from: Date())
+        let unpluggedSamples = history.samples.filter { !$0.isPluggedIn && abs($0.powerW) >= 0.5 && cal.component(.weekday, from: $0.timestamp) == today }
+        let uniqueDays = Set(unpluggedSamples.map { cal.startOfDay(for: $0.timestamp) })
+        guard uniqueDays.count >= 3, unpluggedSamples.count >= 12 else { return nil }
+        let avgDraw = unpluggedSamples.map { abs($0.powerW) }.reduce(0, +) / Double(unpluggedSamples.count)
+        guard avgDraw >= 1.5 else { return nil }
+        let curWh = Double(snap.currentChargemAh) * snap.effectiveVoltageV / 1000.0
+        let maxWh = max(10.0, Double(max(1, snap.rawMaxCapacitymAh > 0 ? snap.rawMaxCapacitymAh : snap.designCapacitymAh)) * snap.effectiveVoltageV / 1000.0)
+        let targetWh = maxWh * 0.20
+        guard curWh > targetWh + 2.0 else { return nil }
+        let hrsTo20 = (curWh - targetWh) / avgDraw
+        guard hrsTo20 >= 0.3 && hrsTo20 <= 24.0 else { return nil }
+        let targetTime = Date().addingTimeInterval(hrsTo20 * 3600.0).formatted(.dateTime.hour().minute())
+        let weekdayName = Date().formatted(.dateTime.weekday(.wide))
+        return "Typical \(weekdayName) pattern: ~20% by \(targetTime)"
+    }
+
+    private func spikeBanner(_ spike: SpikeExplanation) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: "flame.fill")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.orange)
+            Text(spike.label)
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 4)
+            Button {
+                spikeExplainer.dismissCurrent()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss spike explanation")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(colorScheme == .dark ? 0.16 : 0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.75))
+    }
+
+    private var displayImpactRow: some View {
+        HStack(spacing: 5) {
+            ForEach(spikeExplainer.displayBadges) { badge in
+                HStack(spacing: 3.5) {
+                    Image(systemName: badge.systemImage)
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text(badge.label)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(badge.isWarning ? VoltPalette.onHoldAmber : Color.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background((badge.isWarning ? VoltPalette.onHoldAmber : Color.primary).opacity(badge.isWarning ? 0.14 : 0.06), in: Capsule())
+                .help(badge.tooltip)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 2)
     }
 
     private var heroCard: some View {
@@ -606,6 +740,60 @@ struct OverviewTab: View {
                     .foregroundStyle(captionColor)
                     .monospacedDigit()
                     .padding(.top, 1)
+
+                    if remainingWh > 1.0 {
+                        Divider().opacity(0.3)
+                        let baseW = max(5.0, min(45.0, currentDrawW >= 1.0 ? currentDrawW : 12.0))
+                        let simW = uiState.whatIfCustomized ? uiState.whatIfWatts : baseW
+                        let curMins = Int(((remainingWh / baseW) * 60.0).rounded())
+                        let simMins = Int(((remainingWh / max(1.0, simW)) * 60.0).rounded())
+                        let diffMins = simMins - curMins
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("What-If Draw: \(Int(simW.rounded())) W")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .monospacedDigit()
+                                Spacer()
+                                if uiState.whatIfCustomized {
+                                    Button {
+                                        Haptics.alignment()
+                                        uiState.whatIfCustomized = false
+                                    } label: {
+                                        Text("Reset")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(Color.accentColor)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { simW },
+                                    set: { val in
+                                        let snapped = val.rounded()
+                                        if snapped != uiState.whatIfWatts {
+                                            Haptics.throttledAlignment(minInterval: 0.08)
+                                        }
+                                        uiState.whatIfWatts = snapped
+                                        uiState.whatIfCustomized = true
+                                    }
+                                ),
+                                in: 5...45,
+                                step: 1
+                            )
+                            let curStr = String(format: "%dh %02dm", curMins / 60, curMins % 60)
+                            let simStr = String(format: "%dh %02dm", simMins / 60, simMins % 60)
+                            let deltaStr = diffMins == 0 ? "" : String(format: " (%@%dh %02dm)", diffMins > 0 ? "+" : "−", abs(diffMins) / 60, abs(diffMins) % 60)
+                            Text("Now \(Int(baseW.rounded()))W → \(curStr) · At \(Int(simW.rounded()))W → \(simStr)\(deltaStr)")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(diffMins > 0 ? Color.green : captionColor)
+                                .monospacedDigit()
+                        }
+                    }
                 }
             }
         }

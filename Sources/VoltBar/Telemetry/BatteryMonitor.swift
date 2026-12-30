@@ -37,6 +37,8 @@ final class BatteryMonitor: ObservableObject {
     private var activeChargePeakTempC: Double?
     private var activeChargeAdapterName: String?
     private var activeChargeAdapterWatts: Int?
+    private var activeChargeCurve: [ChargingCurvePoint] = []
+    private var lastCurvePercent: Int = -10
     private let lastChargeKey = "vb.lastChargeSession"
 
     init(fastPollingForMenuBar: Bool = false, onUpdate: @escaping (BatterySnapshot) -> Void) {
@@ -165,6 +167,7 @@ final class BatteryMonitor: ObservableObject {
             )
         }
         s.usbPDRails = r.usbPDRails
+        s.upsDevices = r.upsDevices
         s.powerTelemetry = r.powerTelemetry
         s.cellVoltages = r.cellVoltages
         s.lifetimeStats = r.lifetimeStats
@@ -262,12 +265,22 @@ final class BatteryMonitor: ObservableObject {
                 activeChargePeakTempC = nil
                 activeChargeAdapterName = snap.adapter?.name
                 activeChargeAdapterWatts = snap.adapter?.watts
+                activeChargeCurve = []
+                lastCurvePercent = -10
             }
             activeChargeWattSum += snap.batteryPowerW
             activeChargePeakWatts = max(activeChargePeakWatts, snap.batteryPowerW)
             activeChargeSamples += 1
             if let t = snap.effectiveTemperatureC {
                 activeChargePeakTempC = max(activeChargePeakTempC ?? t, t)
+            }
+            if snap.percent >= lastCurvePercent + 2 && activeChargeCurve.count < 52 {
+                lastCurvePercent = snap.percent
+                activeChargeCurve.append(ChargingCurvePoint(
+                    pct: snap.percent,
+                    watts: (snap.batteryPowerW * 10).rounded() / 10,
+                    tempC: snap.effectiveTemperatureC.map { ($0 * 10).rounded() / 10 }
+                ))
             }
         } else if let start = activeChargeStart {
             let duration = snap.timestamp.timeIntervalSince(start)
@@ -299,7 +312,8 @@ final class BatteryMonitor: ObservableObject {
                         avgWatts: avgW,
                         peakTempC: activeChargePeakTempC,
                         adapterName: activeChargeAdapterName,
-                        adapterWatts: activeChargeAdapterWatts
+                        adapterWatts: activeChargeAdapterWatts,
+                        curve: activeChargeCurve.count >= 2 ? activeChargeCurve : nil
                     )
                     onChargeSessionCompleted?(journalEntry)
                 }
@@ -312,6 +326,8 @@ final class BatteryMonitor: ObservableObject {
             activeChargePeakTempC = nil
             activeChargeAdapterName = nil
             activeChargeAdapterWatts = nil
+            activeChargeCurve = []
+            lastCurvePercent = -10
         }
     }
 

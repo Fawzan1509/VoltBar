@@ -58,6 +58,16 @@ final class AdapterProfileStore: ObservableObject {
                 p.avgChargeTempCount += 1
                 changed = true
             }
+            if let vIn = snapshot.powerTelemetry?.systemVoltageInV, vIn > 4.0, vIn < 55.0 {
+                p.minVoltageV = min(p.minVoltageV ?? vIn, vIn)
+                p.avgVoltageSumV = (p.avgVoltageSumV ?? 0) + vIn
+                p.avgVoltageCount = (p.avgVoltageCount ?? 0) + 1
+                changed = true
+            }
+            if snapshot.isPowerDeficit || (snapshot.isCharging && snapshot.percent < 75 && adapter.watts >= 60 && observedInputW > 0 && observedInputW < Double(adapter.watts) * 0.4) {
+                p.throttleDipCount = (p.throttleDipCount ?? 0) + 1
+                changed = true
+            }
             if snapshot.timestamp.timeIntervalSince(p.lastUsed) >= 60.0 || isNewSession {
                 p.lastUsed = snapshot.timestamp
                 changed = true

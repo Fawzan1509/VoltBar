@@ -1,0 +1,196 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Overview" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "نظرة عامة" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Übersicht" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Resumen" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Aperçu" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "概要" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "概览" } }
+      }
+    },
+    "History" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "السجل" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Verlauf" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Historial" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Historique" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "履歴" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "历史" } }
+      }
+    },
+    "Devices" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الأجهزة" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Geräte" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Dispositivos" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Appareils" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "デバイス" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "设备" } }
+      }
+    },
+    "Power" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الطاقة" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Energie" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Energía" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Énergie" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "電力" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "电源" } }
+      }
+    },
+    "Settings" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الإعدادات" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Einstellungen" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Ajustes" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Réglages" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "設定" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "设置" } }
+      }
+    },
+    "Charging" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "جارٍ الشحن" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Lädt" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Cargando" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "En charge" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "充電中" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "正在充电" } }
+      }
+    },
+    "On Battery" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "على البطارية" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Batteriebetrieb" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Con batería" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Sur batterie" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "バッテリー駆動" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "使用电池" } }
+      }
+    },
+    "Quit" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إنهاء" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Beenden" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Salir" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Quitter" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "終了" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "退出" } }
+      }
+    },
+    "Simple" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "بسيط" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Einfach" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Simple" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Simple" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "シンプル" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "简洁" } }
+      }
+    },
+    "Pro" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "متقدم" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Pro" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Pro" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Pro" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "プロ" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "专业" } }
+      }
+    },
+    "Workspace Mode" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "وضع مساحة العمل" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Arbeitsbereich" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Modo de trabajo" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Mode d'espace" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ワークスペース" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "工作区模式" } }
+      }
+    },
+    "Keep Awake" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "إبقاء الجهاز نشطًا" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Wachhalten" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Mantener despierto" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Maintenir éveillé" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "スリープ防止" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "保持唤醒" } }
+      }
+    },
+    "Unplug Reminder" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "تذكير الفصل" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Trenn-Erinnerung" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Recordatorio de carga" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Rappel de débranchement" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "充電上限リマインダー" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "拔线提醒" } }
+      }
+    },
+    "Health" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الصحة" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Zustand" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Salud" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Santé" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "状態" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "健康度" } }
+      }
+    },
+    "Cycles" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الدورات" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Zyklen" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Ciclos" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Cycles" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "充放電回数" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "循环次数" } }
+      }
+    },
+    "Temperature" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "الحرارة" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Temperatur" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Temperatura" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Température" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "温度" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "温度" } }
+      }
+    },
+    "Capacity" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "السعة" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Kapazität" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Capacidad" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Capacité" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "容量" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "容量" } }
+      }
+    },
+    "UPS Backup" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "بطارية احتياطية UPS" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "USV-Backup" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Respaldo UPS" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Onduleur UPS" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "UPS バックアップ" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "UPS 备用电源" } }
+      }
+    },
+    "Leave By" : {
+      "localizations" : {
+        "ar" : { "stringUnit" : { "state" : "translated", "value" : "المغادرة عند" } },
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "Abfahrt bis" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Salir a las" } },
+        "fr" : { "stringUnit" : { "state" : "translated", "value" : "Départ à" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "出発予定" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "预计离开" } }
+      }
+    }
+  },
+  "version" : "1.0"
+}

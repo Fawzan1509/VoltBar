@@ -167,6 +167,18 @@ enum ScreenshotRenderer {
         ])
         let webhooks = WebhookManager()
         let hardwareContext = HardwareContextMonitor()
+        let appWattage = AppWattageTracker(previewEntries: [
+            AppWattageEntry(bundleID: "com.apple.dt.Xcode", appName: "Xcode", totalWattSeconds: 18 * 1800, sampleCount: 60, totalSeconds: 1800, lastSeen: now),
+            AppWattageEntry(bundleID: "com.apple.Safari", appName: "Safari", totalWattSeconds: 11 * 1200, sampleCount: 40, totalSeconds: 1200, lastSeen: now)
+        ])
+        let spikeExplainer = SpikeExplainer(previewExplanation: nil, previewBadges: [
+            DisplayPowerBadge(id: "hz120", label: "120Hz ProMotion", systemImage: "sparkles.tv", tooltip: "120Hz active", isWarning: false)
+        ])
+        let calibration = CalibrationAssistant(previewState: CalibrationProgress())
+        let companionServer = CompanionServer(settings: settings, snapshotProvider: { snap }, keepAwakeProvider: { ("Off", nil) })
+        let calendarNudge = CalendarNudgeManager(notchHUD: notchHUD)
+        let abBenchmark = ABPowerBenchmark()
+        let cloudSync = CloudSettingsSync()
         let sleepBlockers = SleepBlockerInspector()
         let chargingJournal = ChargingJournalStore(previewEntries: [
             ChargingJournalEntry(
@@ -271,6 +283,13 @@ enum ScreenshotRenderer {
             .environmentObject(adapterProfiles)
             .environmentObject(webhooks)
             .environmentObject(hardwareContext)
+            .environmentObject(appWattage)
+            .environmentObject(spikeExplainer)
+            .environmentObject(calibration)
+            .environmentObject(companionServer)
+            .environmentObject(calendarNudge)
+            .environmentObject(abBenchmark)
+            .environmentObject(cloudSync)
             .environmentObject(sleepBlockers)
             .environmentObject(chargingJournal)
             .environmentObject(peripheralHistory)

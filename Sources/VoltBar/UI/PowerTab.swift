@@ -9,6 +9,10 @@ struct PowerTab: View {
     @EnvironmentObject private var healthLog: HealthLogStore
     @EnvironmentObject private var adapterProfiles: AdapterProfileStore
     @EnvironmentObject private var hardwareContext: HardwareContextMonitor
+    @EnvironmentObject private var spikeExplainer: SpikeExplainer
+    @EnvironmentObject private var calibration: CalibrationAssistant
+    @EnvironmentObject private var keepAwake: KeepAwakeManager
+    @EnvironmentObject private var abBenchmark: ABPowerBenchmark
     @EnvironmentObject private var sleepBlockers: SleepBlockerInspector
     @EnvironmentObject private var nvmeReader: NVMeSMARTReader
     @EnvironmentObject private var stressTester: ChargerStressTester
@@ -25,6 +29,31 @@ struct PowerTab: View {
                 SectionLabel(text: "Power Flow")
                 Spacer()
                 HStack(spacing: 5) {
+                    Button {
+                        Haptics.alignment()
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            uiState.showBatteryAuditSheet.toggle()
+                        }
+                    } label: {
+                        let active = uiState.showBatteryAuditSheet
+                        HStack(spacing: 3) {
+                            Image(systemName: "checklist")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("Audit")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(
+                            active ? VoltPalette.selectedChipFill(colorScheme: colorScheme) : (colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05)),
+                            in: Capsule()
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Scan active battery drains (Battery Saver Audit)")
+
                     Button {
                         Haptics.levelChange()
                         settings.burnRateOverlayVisible.toggle()
@@ -78,6 +107,10 @@ struct PowerTab: View {
 
             powerFlowCard
 
+            if uiState.showBatteryAuditSheet {
+                batterySaverAuditCard
+            }
+
             if snap.isHybridDrain {
                 VoltCard(cornerRadius: 12, padding: 9) {
                     HStack(spacing: 7) {
@@ -101,11 +134,17 @@ struct PowerTab: View {
                 drainContextStrip
             }
 
-            if !hardwareContext.usbDevices.isEmpty {
+            if settings.modUsbPower && !hardwareContext.usbDevices.isEmpty {
                 usbPowerCard
             }
 
-            preventingSleepCard
+            if settings.modSleepBlockers {
+                preventingSleepCard
+            }
+
+            if settings.modAbBenchmark {
+                abBenchmarkCard
+            }
 
             if let chargeSession = monitor.lastChargeSession {
                 HStack(spacing: 6) {
@@ -174,7 +213,19 @@ struct PowerTab: View {
                             .padding(.vertical, 2.5)
                             .background(tColor.opacity(0.15), in: Capsule())
                     }
-                    if !snap.fans.isEmpty {
+                    HStack {
+                        Text("CPU Ceiling")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        let cpu = CPUPowerCeilingReader.read(thermalState: snap.thermalState)
+                        let cColor = cpu.isThrottling ? VoltPalette.coralRed : Color.primary
+                        Text(cpu.displayText)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(cColor)
+                            .monospacedDigit()
+                    }
+                    if settings.modFansThermals && !snap.fans.isEmpty {
                         ForEach(snap.fans) { fan in
                             Divider().opacity(0.4)
                             let pctPart = fan.speedPercent.map { " (\($0)%)" } ?? ""
@@ -186,7 +237,7 @@ struct PowerTab: View {
                             statRow(snap.fanRPMs.count == 1 ? "Fan Speed" : "Fan \(idx + 1)", "\(rpm.formatted()) RPM")
                         }
                     }
-                    if !snap.thermalSensors.isEmpty {
+                    if settings.modFansThermals && !snap.thermalSensors.isEmpty {
                         Divider().opacity(0.4)
                         thermalSensorsSection
                     }
@@ -213,7 +264,7 @@ struct PowerTab: View {
                             Divider().opacity(0.4)
                             statRow("Input", String(format: "%.1fV × %.2fA (%.1fW)", vIn, aIn, wIn))
                         }
-                        if !snap.usbPDRails.isEmpty {
+                        if settings.modPdoRails && !snap.usbPDRails.isEmpty {
                             Divider().opacity(0.4)
                             VStack(alignment: .leading, spacing: 5) {
                                 Text("USB-PD Profiles (PDOs)")
@@ -301,7 +352,7 @@ struct PowerTab: View {
                     savedChargersSection
                 }
 
-                if snap.isPluggedIn || stressTester.lastResult != nil {
+                if settings.modPdoRails && (snap.isPluggedIn || stressTester.lastResult != nil) {
                     Divider().opacity(0.4).padding(.top, 6)
                     chargerStressSection
                 }
@@ -319,6 +370,16 @@ struct PowerTab: View {
                     }
                     Button("Copy Markdown") {
                         BatteryPassportExporter.copyMarkdown(snapshot: snap, careScore: history.careScore)
+                    }
+                    Divider()
+                    Button("Export 1-Page PDF Report…") {
+                        HardwarePDFReportExporter.exportInteractive(
+                            snapshot: snap,
+                            careScore: history.careScore,
+                            healthEntries: healthLog.entries,
+                            ssdInfo: nvmeReader.info,
+                            tempUnit: settings.tempUnit
+                        )
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -362,6 +423,11 @@ struct PowerTab: View {
                     serviceHorizonRow
                     Divider().opacity(0.4)
                     calibrationRow
+                    calibrationAssistantSection
+                    Divider().opacity(0.4)
+                    storageHelperSection
+                    Divider().opacity(0.4)
+                    wearVsAppleCurveSection
 
                     if healthLog.entries.count >= 2 {
                         Divider().opacity(0.4)
@@ -395,14 +461,14 @@ struct PowerTab: View {
                 }
             }
 
-            if settings.showSsdHealth, let ssd = nvmeReader.info {
+            if settings.showSsdHealth && settings.modSsdSmart, let ssd = nvmeReader.info {
                 SectionLabel(text: "SSD Health")
                 ssdHealthCard(ssd)
             }
         }
         .onAppear {
             history.computeCareScoreIfNeeded()
-            if settings.showSsdHealth {
+            if settings.showSsdHealth && settings.modSsdSmart {
                 nvmeReader.refreshIfNeeded(force: false)
             }
         }
@@ -1087,6 +1153,357 @@ struct PowerTab: View {
         }
     }
 
+    private var batterySaverAuditCard: some View {
+        let highCPU = processEnergy.topConsumers.filter { $0.isGUIApp && $0.cpuPercent >= 12.0 }
+        let hasUSB = !hardwareContext.usbDevices.isEmpty
+        let hasHDR = spikeExplainer.displayBadges.contains(where: { $0.id == "hdr" || $0.id == "hz120" })
+        let awakeOn = keepAwake.mode != .off
+        let allClear = !awakeOn && highCPU.isEmpty && !hasUSB && !hasHDR
+
+        return VoltCard(cornerRadius: VoltBarMetrics.cardRadius, padding: 11) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Label("Battery Saver Audit", systemImage: "checklist")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    Button {
+                        uiState.showBatteryAuditSheet = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if allClear {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+                        Text("All clear — running efficiently")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.green)
+                    }
+                } else {
+                    if awakeOn {
+                        HStack {
+                            Text("Keep Awake active (\(keepAwake.mode.title))")
+                                .font(.system(size: 10.5))
+                            Spacer()
+                            Button {
+                                Haptics.levelChange()
+                                keepAwake.setMode(.off)
+                            } label: {
+                                Text("Turn Off")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Color.orange.opacity(0.14), in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    ForEach(highCPU.prefix(3)) { app in
+                        HStack {
+                            Text("\(app.name) (\(Int(app.cpuPercent))% CPU)")
+                                .font(.system(size: 10.5))
+                                .lineLimit(1)
+                            Spacer()
+                            Button {
+                                if let running = NSRunningApplication(processIdentifier: app.pid),
+                                   running.bundleIdentifier != Bundle.main.bundleIdentifier {
+                                    running.terminate()
+                                }
+                            } label: {
+                                Text("Quit")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.red)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(Color.red.opacity(0.14), in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if hasUSB {
+                        Text(String(format: "USB peripherals connected (~%.1fW est. 5V bus)", hardwareContext.totalUSBWattsAt5V))
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    if hasHDR {
+                        Text("HDR / 120Hz display mode active — lowering brightness saves watts.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    Button {
+                        let name = settings.lowPowerShortcutName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "Toggle%20Low%20Power%20Mode"
+                        if let url = URL(string: "shortcuts://run-shortcut?name=\(name)") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        Text("Run Low Power Mode Shortcut")
+                            .font(.system(size: 10, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var calibrationAssistantSection: some View {
+        let drift = CalibrationAssistant.driftPercent(for: snap)
+        let st = calibration.state
+        let needsNudge = (drift ?? 0) >= 4.0 && !st.isActive
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Guided Calibration")
+                    .font(.system(size: 11, weight: .semibold))
+                if needsNudge {
+                    Text(String(format: "Drift %.1f%%", drift ?? 0))
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(VoltPalette.onHoldAmber)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(VoltPalette.onHoldAmber.opacity(0.16), in: Capsule())
+                }
+                Spacer()
+                if st.isActive {
+                    Button {
+                        calibration.cancel()
+                    } label: {
+                        Text("Cancel")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Button {
+                        Haptics.levelChange()
+                        calibration.start(snapshot: snap)
+                    } label: {
+                        Text(st.step == .completed ? "Run Again" : "Start Guide")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if st.isActive {
+                let steps: [(CalibrationProgress.Step, String)] = [
+                    (.chargeTo100, "1. Charge to 100%"),
+                    (.restAt100, "2. Rest plugged in 2h \(calibration.restRemainingText.map { "(\($0))" } ?? "")"),
+                    (.dischargeTo10, "3. Use on battery to ~10%"),
+                    (.rechargeTo100, "4. Recharge back to 100%")
+                ]
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(steps, id: \.0.rawValue) { step, label in
+                        let done = st.step.rawValue > step.rawValue
+                        let current = st.step == step
+                        HStack(spacing: 5) {
+                            Image(systemName: done ? "checkmark.circle.fill" : (current ? "record.circle" : "circle"))
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(done ? .green : (current ? Color.accentColor : .secondary))
+                            Text(label)
+                                .font(.system(size: 9.5, weight: current ? .semibold : .regular))
+                                .foregroundStyle(current ? .primary : .secondary)
+                        }
+                    }
+                }
+            } else if st.step == .completed {
+                let before = st.initialDriftPercent.map { String(format: "%.1f%%", $0) } ?? "—"
+                let after = st.finalDriftPercent.map { String(format: "%.1f%%", $0) } ?? "—"
+                Text("Completed · Drift \(before) → \(after)")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.green)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private var abBenchmarkCard: some View {
+        VoltCard(cornerRadius: VoltBarMetrics.cardRadius, padding: 11) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Label("A/B Power Benchmark", systemImage: "scale.3d")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    if abBenchmark.phase == .idle || abBenchmark.phase == .finished {
+                        Picker("", selection: $abBenchmark.durationSeconds) {
+                            Text("30s").tag(30)
+                            Text("60s").tag(60)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 86)
+                    }
+                }
+
+                switch abBenchmark.phase {
+                case .idle:
+                    HStack(spacing: 6) {
+                        TextField("Setup A", text: $abBenchmark.labelA)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 10))
+                        TextField("Setup B", text: $abBenchmark.labelB)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 10))
+                    }
+                    Button {
+                        Haptics.levelChange()
+                        abBenchmark.startPhaseA { monitor.snapshot }
+                    } label: {
+                        Text("Start Measuring \(abBenchmark.labelA)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                case .measuringA, .measuringB:
+                    let lbl = abBenchmark.phase == .measuringA ? abBenchmark.labelA : abBenchmark.labelB
+                    HStack {
+                        Text(String(format: "Measuring %@ · %ds/%ds (%.1fW)", lbl, abBenchmark.elapsedSeconds, abBenchmark.durationSeconds, abBenchmark.liveWatts))
+                            .font(.system(size: 10, weight: .medium))
+                            .monospacedDigit()
+                        Spacer()
+                        Button("Cancel") { abBenchmark.cancel() }
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.red)
+                            .buttonStyle(.plain)
+                    }
+                    ProgressView(value: abBenchmark.progress)
+                case .readyForB:
+                    if let a = abBenchmark.resultA {
+                        Text(String(format: "%@ avg: %.1fW · Switch to %@ now.", a.label, a.avgWatts, abBenchmark.labelB))
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 6) {
+                        Button("Cancel") { abBenchmark.cancel() }
+                            .font(.system(size: 10, weight: .medium))
+                            .buttonStyle(.plain)
+                        Spacer()
+                        Button {
+                            Haptics.levelChange()
+                            abBenchmark.startPhaseB { monitor.snapshot }
+                        } label: {
+                            Text("Measure \(abBenchmark.labelB)")
+                                .font(.system(size: 10, weight: .semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4.5)
+                                .background(Color.accentColor.opacity(0.16), in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                case .finished:
+                    if let c = abBenchmark.comparison {
+                        Text(c.summaryText)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.green)
+                            .monospacedDigit()
+                        HStack {
+                            Button("Copy Result") { abBenchmark.copyResult() }
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .buttonStyle(.plain)
+                            Spacer()
+                            Button("Run Again") { abBenchmark.cancel() }
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var storageHelperSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("50% Storage Mode Helper")
+                    .font(.system(size: 11, weight: .semibold))
+                Spacer()
+                Toggle("", isOn: $settings.storageHelperActive)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .controlSize(.mini)
+            }
+            if settings.storageHelperActive {
+                let msg: String = {
+                    if snap.percent > 52 { return "Unplug and use until ~50% (now \(snap.percent)%)." }
+                    if snap.percent < 48 { return "Plug in to charge up to ~50% (now \(snap.percent)%)." }
+                    return "50% target reached — safe to shut down and store!"
+                }()
+                HStack {
+                    Text(msg)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle((48...52).contains(snap.percent) ? Color.green : Color.secondary)
+                    Spacer()
+                    if (48...52).contains(snap.percent) {
+                        Button("Done") { settings.storageHelperActive = false }
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private var wearVsAppleCurveSection: some View {
+        let cycles = Double(max(0, snap.cycleCount))
+        let expected = max(80.0, 100.0 - (cycles / 1000.0) * 20.0)
+        let actual = Double(snap.headlineHealthPercent ?? 100)
+        let delta = actual - expected
+        let ahead = delta >= 0
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("vs. Apple Design Curve")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(String(format: "%@%.1f%% %@", ahead ? "+" : "−", abs(delta), ahead ? "ahead" : "behind"))
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(ahead ? Color.green : VoltPalette.onHoldAmber)
+                    .monospacedDigit()
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background((ahead ? Color.green : VoltPalette.onHoldAmber).opacity(0.14), in: Capsule())
+            }
+            Chart {
+                LineMark(x: .value("Cycles", 0), y: .value("Expected", 100.0), series: .value("Ref", "Apple Ref"))
+                    .foregroundStyle(Color.secondary.opacity(0.55))
+                    .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
+                LineMark(x: .value("Cycles", 1000), y: .value("Expected", 80.0), series: .value("Ref", "Apple Ref"))
+                    .foregroundStyle(Color.secondary.opacity(0.55))
+                    .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
+                PointMark(x: .value("Cycles", min(1000, snap.cycleCount)), y: .value("Actual", actual))
+                    .foregroundStyle(ahead ? Color.green : VoltPalette.onHoldAmber)
+                    .symbolSize(44)
+            }
+            .chartXScale(domain: 0...1000)
+            .chartYScale(domain: 70...102)
+            .chartXAxis(.hidden)
+            .chartYAxis(.hidden)
+            .frame(height: 44)
+        }
+    }
+
     private var tripBudgetCard: some View {
         let active = settings.tripBudgetStatus(snapshot: snap)
         return VoltCard(cornerRadius: VoltBarMetrics.cardRadius, padding: 11) {
@@ -1337,15 +1754,34 @@ struct PowerTab: View {
                                 }
                             } else {
                                 HStack {
-                                    Text(profile.displayName)
+                                    let shownCharger = settings.demoModeEnabled
+                                        ? (profile.ratedWatts >= 85 ? "96W USB-C Charger" : "65W GaN Brick")
+                                        : profile.displayName
+                                    let stab = profile.stabilityGrade
+                                    let gradeColor: Color = {
+                                        if stab.grade.hasPrefix("A") { return .green }
+                                        if stab.grade == "B" { return .cyan }
+                                        if stab.grade == "C" { return VoltPalette.onHoldAmber }
+                                        return VoltPalette.coralRed
+                                    }()
+                                    Text(shownCharger)
                                         .font(.system(size: 11, weight: .semibold))
                                         .lineLimit(1)
+                                    Text(stab.grade)
+                                        .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                        .foregroundStyle(gradeColor)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(gradeColor.opacity(0.16), in: Capsule())
                                     Spacer()
                                     Text(profile.ratedWatts > 0 ? "\(profile.ratedWatts)W" : "USB")
                                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                                         .foregroundStyle(.secondary)
                                         .monospacedDigit()
                                 }
+                                Text(profile.stabilityGrade.summary)
+                                    .font(.system(size: 8.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
                                 let peakStr = profile.peakObservedW > 0.2 ? String(format: "Peak %.1fW", profile.peakObservedW) : "Peak —"
                                 let tempStr = profile.avgChargeTempC.map { " · Avg \(settings.tempUnit.format($0, decimals: 1))" } ?? ""
                                 let sessStr = " · \(profile.sessionCount)x"

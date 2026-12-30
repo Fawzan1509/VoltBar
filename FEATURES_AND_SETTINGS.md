@@ -1,6 +1,6 @@
-# VoltBar — Features & Settings Guide (v2.1.0)
+# VoltBar — Features & Settings Guide (v2.3.0)
 
-**VoltBar** (`v2.1.0`, build `14`, bundle ID `local.voltbar.app`) is a native macOS menu bar battery, power, and peripheral monitoring utility built with Swift, SwiftUI, AppKit, Charts, IOKit, CoreBluetooth, IOBluetooth, Network, Sparkle 2, UserNotifications, ServiceManagement, AppIntents, WidgetKit, Carbon, and Darwin `libproc`.
+**VoltBar** (`v2.3.0`, build `16`, bundle ID `local.voltbar.app`) is a native macOS menu bar battery, power, and peripheral monitoring utility built with Swift, SwiftUI, AppKit, Charts, IOKit, EventKit, CoreAudio, CoreMediaIO, CoreImage, CoreBluetooth, IOBluetooth, Network, Sparkle 2, UserNotifications, ServiceManagement, AppIntents, WidgetKit, Carbon, and Darwin `libproc`. Localized via `Localizable.xcstrings` (`en`, `ar` RTL, `es`, `fr`, `de`, `ja`, `zh-Hans`).
 
 - **Minimum OS:** macOS 14.0 (native Liquid Glass via `NSGlassEffectView` on macOS 26+, interactive glass on macOS 27+)
 - **Architecture:** `arm64` menu bar agent (`LSUIElement = true`) + shared `VoltBarCore` library + bundled `voltbar` CLI + `VoltBarWidgets` extension
@@ -209,6 +209,27 @@
 | Nearby Mac Alerts | `vb.nearbyMacAlertsEnabled` | `Bool` | `true` / `false` | `true` |
 | Custom Sound Cues | `vb.soundCuesEnabled` | `Bool` | `true` / `false` | `false` |
 | Sound Cue Selections | `vb.soundCuePlugIn`, `vb.soundCueUnplugTarget`, `vb.soundCueCritical`, `vb.soundCueRuleTriggered` | `String` | `None`, `Glass`, `Tink`, `Pop`, `Hero`, `Submarine`, `Funk` | `Glass` / `Tink` / `Hero` / `Pop` |
+| Local Companion Dashboard | `vb.companionServerEnabled` | `Bool` | `true` / `false` | `false` |
+| Companion Port | `vb.companionServerPort` | `Int` | `1024`–`65535` | `8472` |
+| Companion PIN Lock | `vb.companionServerPinEnabled` | `Bool` | `true` / `false` | `true` |
+| Companion 4-Digit PIN | `vb.companionServerPin` | `String` | 4 digits (regenerable) | *(random)* |
+| Onboarding Completed | `vb.hasCompletedOnboarding` | `Bool` | `true` / `false` (auto-skipped for upgraders) | `false` |
+| Low Power Shortcut Name | `vb.lowPowerShortcutName` | `String` | Apple Shortcut name | `"Toggle Low Power Mode"` |
+| Push Provider Preset | `vb.pushPreset` | `String` | `ntfy.sh`, `Telegram Bot`, `Discord Webhook`, `Pushover` | `"ntfy.sh"` |
+| Push Endpoint / Topic | `vb.pushEndpointOrTopic` | `String` | Topic or webhook URL | `""` |
+| Push Token | `vb.pushToken` | `String` | Bot / App token | `""` |
+| Push Chat / User ID | `vb.pushChatOrUserID` | `String` | Chat ID or User Key | `""` |
+| Push Enabled Events | `vb.pushEnabledEvents` | `[String]` | `Unplug Target`, `Clamshell Overheat`, `Critical Battery`, `Fully Charged`, `Drain on AC` | `Unplug Target`, `Clamshell Overheat`, `Critical Battery` |
+| Calibration Progress | `vb.calibrationState` | `Data` | Internal JSON state across sleep/reboots | *(none)* |
+| Workspace Mode | `vb.interfaceMode` | `String` | `simple` (fresh default), `pro` (upgrader default) | `simple` / `pro` |
+| Module Toggles | `vb.module.ssdSmart`, `pdoRails`, `sleepBlockers`, `usbPower`, `fansThermals`, `abBenchmark`, `rulesEngine`, `companionServer`, `cliAndShellCache` | `Bool` | Independent per-module visibility & query gates | preset-driven |
+| Calendar Meeting Nudge | `vb.calendarNudgeEnabled` | `Bool` | `true` / `false` (requests `EventKit` only when ON) | `false` |
+| Calendar Lead Minutes | `vb.calendarNudgeLeadMinutes` | `Int` | Minutes before meeting | `35` |
+| Calendar Battery Threshold | `vb.calendarNudgeBatteryThreshold` | `Int` | `%` | `35` |
+| Thermal Throttling Alert | `vb.thermalThrottleAlertEnabled` | `Bool` | `true` / `false` | `true` |
+| 50% Storage Mode Helper | `vb.storageHelperActive` | `Bool` | `true` / `false` | `false` |
+| Shell Prompt Cache | `vb.shellCacheEnabled` | `Bool` | `true` / `false` (`~/Library/Caches/VoltBar/`, `0600`) | `false` |
+| iCloud Settings Sync | `vb.iCloudSyncEnabled` | `Bool` | `true` / `false` (requires signed KVS entitlement) | `false` |
 | Welcome Strip Completed | `vb.hasCompletedWelcome` | `Bool` | `true` / `false` | `false` |
 | Pending Sleep Snapshot | `vb.pendingSleepSnapshot` | `Data` | Internal JSON (cleared on wake) | *(none)* |
 | Last Charge Session | `vb.lastChargeSession` | `Data` | Internal JSON | *(none)* |

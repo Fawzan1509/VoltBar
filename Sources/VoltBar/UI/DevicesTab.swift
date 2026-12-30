@@ -82,6 +82,32 @@ struct DevicesTab: View {
                 }
             }
 
+            if !monitor.snapshot.upsDevices.isEmpty {
+                SectionLabel(text: "UPS Backup")
+                ForEach(monitor.snapshot.upsDevices) { ups in
+                    VoltCard(cornerRadius: 13, padding: 12) {
+                        HStack(spacing: 10) {
+                            Image(systemName: ups.isOnBatteryBackup ? "bolt.batteryblock.fill" : "powerplug.fill")
+                                .font(.system(size: 18))
+                                .foregroundStyle(ups.isOnBatteryBackup ? .red : .green)
+                                .frame(width: 28)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ups.name)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                let stateText = ups.isOnBatteryBackup
+                                    ? "Battery Backup\(ups.timeToEmptyMinutes.map { " · \($0)m left" } ?? "")"
+                                    : "AC Power"
+                                Text(stateText)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(ups.isOnBatteryBackup ? .red : .secondary)
+                            }
+                            Spacer()
+                            levelBadge(percent: ups.percent, charging: !ups.isOnBatteryBackup)
+                        }
+                    }
+                }
+            }
+
             if let usbNote = peripherals.usbStatusNote {
                 VoltCard(cornerRadius: 12, padding: 10) {
                     HStack(alignment: .top, spacing: 8) {
@@ -143,8 +169,8 @@ struct DevicesTab: View {
 
             if settings.localSyncEnabled && !localSync.nearbyMacs.isEmpty {
                 SectionLabel(text: "Nearby Macs")
-                ForEach(localSync.nearbyMacs) { mac in
-                    nearbyMacCard(mac)
+                ForEach(Array(localSync.nearbyMacs.enumerated()), id: \.element.id) { idx, mac in
+                    nearbyMacCard(mac, demoIndex: idx)
                 }
             }
 
@@ -176,15 +202,17 @@ struct DevicesTab: View {
         }
     }
 
-    private func nearbyMacCard(_ mac: NearbyMac) -> some View {
-        VoltCard(cornerRadius: 13, padding: 12) {
+    private func nearbyMacCard(_ mac: NearbyMac, demoIndex: Int = 0) -> some View {
+        let demoNames = ["MacBook Air", "Mac Studio", "Mac mini"]
+        let shownName = settings.demoModeEnabled ? demoNames[demoIndex % demoNames.count] : mac.name
+        return VoltCard(cornerRadius: 13, padding: 12) {
             HStack(spacing: 10) {
                 Image(systemName: mac.modelClass == "Desktop" ? "desktopcomputer" : "laptopcomputer")
                     .font(.system(size: 18))
                     .foregroundStyle(mac.isCharging ? .green : (mac.isOnHold ? VoltPalette.onHoldAmber : .primary))
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(mac.name)
+                    Text(shownName)
                         .font(.system(size: 12.5, weight: .semibold))
                         .lineLimit(1)
                     let stateText = mac.isCharging ? "Charging" : (mac.isOnHold ? "On Hold" : (mac.isPluggedIn ? "AC" : "Battery"))
@@ -210,9 +238,22 @@ struct DevicesTab: View {
         }
     }
 
+    private func demoDisplayName(for device: PeripheralDevice) -> String {
+        guard settings.demoModeEnabled else { return device.name }
+        switch device.kind {
+        case .airPods: return "AirPods Pro"
+        case .headphones: return "Headphones"
+        case .mouse: return "Magic Mouse"
+        case .keyboard: return "Magic Keyboard"
+        case .trackpad: return "Magic Trackpad"
+        case .other: return "Bluetooth Accessory"
+        }
+    }
+
     private func deviceCard(_ device: PeripheralDevice) -> some View {
         let isPinned = pinnedSet.contains(device.id)
         let isHidden = hiddenSet.contains(device.id)
+        let displayName = demoDisplayName(for: device)
 
         return VoltCard(cornerRadius: 13, padding: 12) {
             VStack(alignment: .leading, spacing: 8) {
@@ -228,7 +269,7 @@ struct DevicesTab: View {
                                     .font(.system(size: 9))
                                     .foregroundStyle(Color.accentColor)
                             }
-                            Text(device.name)
+                            Text(displayName)
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(isHidden ? .secondary : .primary)
                         }

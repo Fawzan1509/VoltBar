@@ -54,6 +54,72 @@ final class WebhookManager: ObservableObject {
         execute(rule: rule, snapshot: snapshot, completion: completion)
     }
 
+    func sendPush(preset: PushProviderPreset, endpointOrTopic: String, token: String, chatOrUserID: String, title: String, message: String, colorHex: Int = 0x22C55E, completion: @escaping (String) -> Void) {
+        let ep = endpointOrTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tok = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let uid = chatOrUserID.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let reqOpt: URLRequest? = {
+            switch preset {
+            case .ntfy:
+                guard !ep.isEmpty else { return nil }
+                let urlStr = ep.hasPrefix("http") ? ep : "https://ntfy.sh/\(ep)"
+                guard let url = URL(string: urlStr) else { return nil }
+                var r = URLRequest(url: url, timeoutInterval: 5.0)
+                r.httpMethod = "POST"
+                r.setValue(title, forHTTPHeaderField: "Title")
+                r.setValue("default", forHTTPHeaderField: "Priority")
+                r.httpBody = message.data(using: .utf8)
+                return r
+            case .telegram:
+                guard !tok.isEmpty, !uid.isEmpty,
+                      let url = URL(string: "https://api.telegram.org/bot\(tok)/sendMessage") else { return nil }
+                var r = URLRequest(url: url, timeoutInterval: 5.0)
+                r.httpMethod = "POST"
+                r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                r.httpBody = try? JSONSerialization.data(withJSONObject: ["chat_id": uid, "text": "\(title)\n\(message)"])
+                return r
+            case .discord:
+                guard let url = URL(string: ep), ep.hasPrefix("https://") else { return nil }
+                var r = URLRequest(url: url, timeoutInterval: 5.0)
+                r.httpMethod = "POST"
+                r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                let embed: [String: Any] = ["title": title, "description": message, "color": colorHex]
+                r.httpBody = try? JSONSerialization.data(withJSONObject: ["embeds": [embed]])
+                return r
+            case .pushover:
+                guard !tok.isEmpty, !uid.isEmpty,
+                      let url = URL(string: "https://api.pushover.net/1/messages.json") else { return nil }
+                var r = URLRequest(url: url, timeoutInterval: 5.0)
+                r.httpMethod = "POST"
+                r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                r.httpBody = try? JSONSerialization.data(withJSONObject: ["token": tok, "user": uid, "title": title, "message": message])
+                return r
+            }
+        }()
+
+        guard let req = reqOpt else {
+            DispatchQueue.main.async { completion("Missing/invalid credentials") }
+            return
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 5.0
+        let session = URLSession(configuration: cfg)
+        session.dataTask(with: req) { _, resp, err in
+            session.finishTasksAndInvalidate()
+            let msg: String
+            if let err {
+                msg = "Error: \(err.localizedDescription)"
+            } else if let http = resp as? HTTPURLResponse {
+                msg = (200...299).contains(http.statusCode) ? "OK (\(http.statusCode))" : "HTTP \(http.statusCode)"
+            } else {
+                msg = "Done"
+            }
+            DispatchQueue.main.async { completion(msg) }
+        }.resume()
+    }
+
     private func execute(rule: WebhookRule, snapshot: BatterySnapshot, completion: @escaping (String) -> Void) {
         let trimmedURL = rule.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedScript = rule.scriptPath.trimmingCharacters(in: .whitespacesAndNewlines)

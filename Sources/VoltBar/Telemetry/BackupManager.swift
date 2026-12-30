@@ -83,27 +83,37 @@ enum BackupManager {
         healthLog: HealthLogStore,
         adapterProfiles: AdapterProfileStore,
         webhooks: WebhookManager,
+        includeCredentials: Bool = false,
         completion: @escaping (String) -> Void
     ) {
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd"
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "VoltBar-Backup-\(df.string(from: Date())).json"
+        panel.nameFieldStringValue = "VoltBar-Preset-\(df.string(from: Date())).json"
         panel.allowedContentTypes = [.json]
+        let checkBox = NSButton(checkboxWithTitle: "Include webhook tokens, URLs & Companion PIN", target: nil, action: nil)
+        checkBox.state = includeCredentials ? .on : .off
+        panel.accessoryView = checkBox
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        let keepSecrets = checkBox.state == .on
 
         var prefs: [String: CodableValue] = [:]
+        let secretKeys: Set<String> = [
+            "vb.pushToken", "vb.pushEndpointOrTopic", "vb.pushChatOrUserID",
+            "vb.companionServerPin", "vb.smartPlugOffTarget", "vb.smartPlugOnTarget"
+        ]
         for (k, v) in UserDefaults.standard.dictionaryRepresentation() where k.hasPrefix("vb.") {
             // Skip transient internal snapshots
-            if k == "vb.pendingSleepSnapshot" || k == "vb.localSyncInstanceID" { continue }
+            if k == "vb.pendingSleepSnapshot" || k == "vb.localSyncInstanceID" || k == "vb.calibrationState" { continue }
+            if !keepSecrets && secretKeys.contains(k) { continue }
             if let cv = CodableValue(any: v) {
                 prefs[k] = cv
             }
         }
 
-        let configuredHooks = webhooks.rules.filter {
+        let configuredHooks = keepSecrets ? webhooks.rules.filter {
             $0.enabled || !$0.url.trimmingCharacters(in: .whitespaces).isEmpty || !$0.scriptPath.trimmingCharacters(in: .whitespaces).isEmpty
-        }
+        } : []
 
         let payload = BackupPayload(
             schemaVersion: 1,

@@ -1,5 +1,12 @@
 import Foundation
 
+struct ChargingCurvePoint: Codable, Identifiable, Equatable {
+    var id: Int { pct }
+    var pct: Int
+    var watts: Double
+    var tempC: Double?
+}
+
 struct ChargingJournalEntry: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var startTime: Date
@@ -12,6 +19,7 @@ struct ChargingJournalEntry: Codable, Identifiable, Equatable {
     var peakTempC: Double?
     var adapterName: String?
     var adapterWatts: Int?
+    var curve: [ChargingCurvePoint]? = nil
 
     var gainedPercent: Int { max(0, endPercent - startPercent) }
 

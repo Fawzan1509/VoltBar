@@ -48,6 +48,7 @@ struct HistoryTab: View {
     @EnvironmentObject private var history: HistoryStore
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var sleepTracker: SleepDrainTracker
+    @EnvironmentObject private var appWattage: AppWattageTracker
     @EnvironmentObject private var chargingJournal: ChargingJournalStore
     @EnvironmentObject private var sessionApps: SessionAppTracker
     @EnvironmentObject private var settings: AppSettings
@@ -133,6 +134,10 @@ struct HistoryTab: View {
         VStack(alignment: .leading, spacing: 11) {
             if let insight = drainInsight {
                 insightBanner(insight)
+            }
+
+            if history.filtered(hours: 24).count >= 2 {
+                timeline24hStrip
             }
 
             HStack(spacing: 6) {
@@ -259,7 +264,14 @@ struct HistoryTab: View {
 
             if !chargingJournal.entries.isEmpty {
                 recentChargesCard
+                if chargingJournal.entries.contains(where: { ($0.curve?.count ?? 0) >= 2 }) {
+                    chargingCurvesCard
+                }
                 energyCostCard
+            }
+
+            if !appWattage.leaderboard(limit: 6, minMinutes: 5.0).isEmpty {
+                wattsPerAppCard
             }
 
             VoltCard(cornerRadius: 13, padding: 11) {
@@ -342,6 +354,58 @@ struct HistoryTab: View {
             let lo = (vals.min() ?? settings.tempUnit.value(20)) - 2
             let hi = (vals.max() ?? settings.tempUnit.value(45)) + 2
             return lo...max(lo + 5, hi)
+        }
+    }
+
+    private var timeline24hStrip: some View {
+        let daySamples = history.filtered(hours: 24)
+        let now = Date()
+        let start24 = now.addingTimeInterval(-24 * 3600)
+        let totalDur = 24.0 * 3600.0
+
+        return VoltCard(cornerRadius: 11, padding: 8) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("24-Hour Activity")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    HStack(spacing: 7) {
+                        legendDot(color: .blue, label: "Battery")
+                        legendDot(color: .green, label: "Charging")
+                        legendDot(color: VoltPalette.onHoldAmber, label: "Hold")
+                        legendDot(color: .indigo.opacity(0.75), label: "Sleep")
+                    }
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.primary.opacity(0.08))
+                        ForEach(Array(daySamples.enumerated()), id: \.offset) { idx, s in
+                            let xStart = max(0, s.timestamp.timeIntervalSince(start24) / totalDur)
+                            let nextDate = idx + 1 < daySamples.count ? daySamples[idx + 1].timestamp : now
+                            let xEnd = min(1, nextDate.timeIntervalSince(start24) / totalDur)
+                            let gap = nextDate.timeIntervalSince(s.timestamp)
+                            let inSleepSession = sleepTracker.sessions.contains { s.timestamp >= $0.sleepStart && s.timestamp <= $0.wakeTime }
+                            let segColor: Color = {
+                                if inSleepSession || gap > 35 * 60 { return .indigo.opacity(0.70) }
+                                if s.isCharging && s.powerW > 0.15 { return .green }
+                                if s.isPluggedIn { return VoltPalette.onHoldAmber }
+                                return .blue
+                            }()
+                            let stateLabel = inSleepSession || gap > 35 * 60 ? "Sleep" : (s.isCharging && s.powerW > 0.15 ? "Charging" : (s.isPluggedIn ? "On Hold" : "On Battery"))
+                            let w = max(2, CGFloat(max(0, xEnd - xStart)) * geo.size.width)
+                            Rectangle()
+                                .fill(segColor)
+                                .frame(width: w, height: 10)
+                                .offset(x: CGFloat(xStart) * geo.size.width)
+                                .help("\(s.timestamp.formatted(.dateTime.hour().minute())) – \(nextDate.formatted(.dateTime.hour().minute())) · \(stateLabel) · \(s.percent)%")
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+                .frame(height: 10)
+            }
         }
     }
 
@@ -860,6 +924,140 @@ struct HistoryTab: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                     .lineLimit(1)
+            }
+        }
+    }
+
+    private var wattsPerAppCard: some View {
+        let rows = appWattage.leaderboard(limit: 6, minMinutes: 5.0)
+        return VoltCard(cornerRadius: 13, padding: 11) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("Watts per App (7d)", systemImage: "bolt.square.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    Text("On battery")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                }
+                ForEach(rows) { entry in
+                    HStack(spacing: 7) {
+                        if let icon = AppWattageTracker.icon(for: entry.bundleID) {
+                            Image(nsImage: icon).resizable().frame(width: 16, height: 16)
+                        } else {
+                            Image(systemName: "app.fill").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
+                        }
+                        Text(entry.appName)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .lineLimit(1)
+                        Spacer()
+                        Text(entry.formattedActiveTime)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
+                        Text(String(format: "%.1fW avg", entry.averageWatts))
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+        .contextMenu {
+            Button("Reset App Wattage Stats", role: .destructive) {
+                appWattage.resetAll()
+            }
+        }
+    }
+
+    private var chargingCurvesCard: some View {
+        let withCurves = chargingJournal.entries.filter { ($0.curve?.count ?? 0) >= 2 }
+        let selected: [ChargingJournalEntry] = {
+            let picked = withCurves.filter { uiState.selectedCurveIDs.contains($0.id) }
+            if !picked.isEmpty { return Array(picked.prefix(2)) }
+            return Array(withCurves.prefix(1))
+        }()
+        let seriesColors: [Color] = [.green, .cyan]
+
+        return VoltCard(cornerRadius: 13, padding: 11) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Label("Charging Curves (CC → CV)", systemImage: "waveform.path.ecg")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    Text("Up to 2")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(withCurves.prefix(5)) { entry in
+                            let isSel = selected.contains(where: { $0.id == entry.id })
+                            let label = "\(entry.adapterWatts.map { "\($0)W" } ?? "AC") · \(entry.endTime.formatted(.dateTime.month(.abbreviated).day()))"
+                            Button {
+                                Haptics.alignment()
+                                if let idx = uiState.selectedCurveIDs.firstIndex(of: entry.id) {
+                                    uiState.selectedCurveIDs.remove(at: idx)
+                                } else {
+                                    if uiState.selectedCurveIDs.count >= 2 {
+                                        uiState.selectedCurveIDs.removeFirst()
+                                    }
+                                    uiState.selectedCurveIDs.append(entry.id)
+                                }
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(isSel ? Color.accentColor : Color.secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(isSel ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06), in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Chart {
+                    RuleMark(x: .value("CV Taper", 80))
+                        .foregroundStyle(Color.orange.opacity(0.55))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    ForEach(Array(selected.enumerated()), id: \.element.id) { idx, entry in
+                        let col = seriesColors[idx % seriesColors.count]
+                        let pts = entry.curve ?? []
+                        let label = entry.adapterWatts.map { "\($0)W" } ?? "Session \(idx + 1)"
+                        ForEach(pts) { pt in
+                            LineMark(
+                                x: .value("Charge %", pt.pct),
+                                y: .value("Watts", pt.watts),
+                                series: .value("Session", label)
+                            )
+                            .foregroundStyle(col)
+                            .lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                            .interpolationMethod(.catmullRom)
+                        }
+                    }
+                }
+                .chartXScale(domain: 0...100)
+                .chartYAxis {
+                    AxisMarks(position: .leading) { val in
+                        AxisValueLabel {
+                            if let w = val.as(Double.self) {
+                                Text("\(Int(w))W").font(.system(size: 8).monospacedDigit())
+                            }
+                        }
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(values: [0, 20, 40, 60, 80, 100]) { val in
+                        AxisValueLabel {
+                            if let p = val.as(Int.self) {
+                                Text("\(p)%").font(.system(size: 8).monospacedDigit())
+                            }
+                        }
+                    }
+                }
+                .frame(height: 112)
             }
         }
     }

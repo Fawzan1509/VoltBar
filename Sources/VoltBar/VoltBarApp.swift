@@ -16,6 +16,18 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
     private var adapterProfiles: AdapterProfileStore!
     private var webhooks: WebhookManager!
     private var hardwareContext: HardwareContextMonitor!
+    private var appWattage: AppWattageTracker!
+    private var spikeExplainer: SpikeExplainer!
+    private var calibration: CalibrationAssistant!
+    private var companionServer: CompanionServer!
+    private var calendarNudge: CalendarNudgeManager!
+    private var abBenchmark: ABPowerBenchmark!
+    private var cloudSync: CloudSettingsSync!
+    private var onboardingController: OnboardingWindowController!
+    private var upsOnBatteryLatched = Set<String>()
+    private var throttleSince: Date? = nil
+    private var throttleAlertLatched = false
+    private var storageAlertLatched = false
     private var sleepBlockers: SleepBlockerInspector!
     private var chargingJournal: ChargingJournalStore!
     private var peripheralHistory: PeripheralHistoryStore!
@@ -81,6 +93,8 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         adapterProfiles = AdapterProfileStore()
         webhooks = WebhookManager()
         hardwareContext = HardwareContextMonitor()
+        appWattage = AppWattageTracker()
+        spikeExplainer = SpikeExplainer()
         sleepBlockers = SleepBlockerInspector()
         chargingJournal = ChargingJournalStore()
         peripheralHistory = PeripheralHistoryStore()
@@ -89,6 +103,11 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         sessionApps = SessionAppTracker()
         hudController = FloatingHUDController(settings: settings)
         notchHUD = NotchHUDController(accessibility: accessibility, settings: settings)
+        calibration = CalibrationAssistant(settings: settings, notchHUD: notchHUD)
+        calendarNudge = CalendarNudgeManager(notchHUD: notchHUD)
+        abBenchmark = ABPowerBenchmark()
+        cloudSync = CloudSettingsSync()
+        onboardingController = OnboardingWindowController()
         plugHUD = PlugHUDController(settings: settings, accessibility: accessibility, notchHUD: notchHUD)
         criticalController = CriticalAlertController(settings: settings)
         airpodsHUD = AirPodsConnectHUD(settings: settings, notchHUD: notchHUD)
@@ -170,6 +189,34 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
+        settings.$companionServerEnabled
+            .sink { [weak self] enabled in
+                self?.companionServer?.setEnabled(enabled)
+            }
+            .store(in: &cancellables)
+
+        settings.$companionServerPort
+            .sink { [weak self] _ in
+                self?.companionServer?.restartIfRunning()
+            }
+            .store(in: &cancellables)
+
+        settings.$shellCacheEnabled
+            .sink { enabled in
+                if !enabled {
+                    ShellPromptCache.cleanup()
+                }
+            }
+            .store(in: &cancellables)
+
+        uiState.$showOnboardingRequested
+            .sink { [weak self] show in
+                guard let self, show else { return }
+                self.uiState.showOnboardingRequested = false
+                self.onboardingController.show(settings: self.settings, notchHUD: self.notchHUD)
+            }
+            .store(in: &cancellables)
+
         keepAwake.$mode
             .sink { [weak self] mode in
                 guard let self else { return }
@@ -223,6 +270,14 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             self.plugHUD.observe(snapshot: snap)
             self.localSync.updateBroadcast(snapshot: snap)
             self.alerts.evaluate(snapshot: snap, settings: self.settings, history: self.history)
+            self.appWattage.recordTick(snapshot: snap)
+            self.spikeExplainer.evaluate(snapshot: snap)
+            self.calibration.evaluate(snapshot: snap)
+            self.calendarNudge.evaluate(snapshot: snap, settings: self.settings)
+            self.evaluateUPSAlerts(snapshot: snap)
+            self.evaluateThrottleAlert(snapshot: snap)
+            self.evaluateStorageHelper(snapshot: snap)
+            ShellPromptCache.write(snapshot: snap, settings: self.settings, keepAwakeActive: self.keepAwake.mode != .off)
             self.automationEngine.evaluate(snapshot: snap)
             self.burnRateOverlay.update(snapshot: snap, settings: self.settings)
             self.pinnedActivityPill.update(snapshot: snap, keepAwake: self.keepAwake, stressTester: self.stressTester)
@@ -240,6 +295,18 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         }
         monitor.onChargeSessionCompleted = { [weak self] entry in
             self?.chargingJournal.record(entry)
+        }
+
+        companionServer = CompanionServer(
+            settings: settings,
+            snapshotProvider: { [weak self] in self?.monitor.snapshot ?? BatterySnapshot() },
+            keepAwakeProvider: { [weak self] in
+                guard let self else { return ("Off", nil) }
+                return (self.keepAwake.mode.title, self.keepAwake.remainingCompactText)
+            }
+        )
+        if settings.companionServerEnabled {
+            companionServer.start()
         }
 
         // Bind lightweight bridge for AppIntents / Shortcuts
@@ -265,6 +332,13 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             adapterProfiles: adapterProfiles,
             webhooks: webhooks,
             hardwareContext: hardwareContext,
+            appWattage: appWattage,
+            spikeExplainer: spikeExplainer,
+            calibration: calibration,
+            companionServer: companionServer,
+            calendarNudge: calendarNudge,
+            abBenchmark: abBenchmark,
+            cloudSync: cloudSync,
             sleepBlockers: sleepBlockers,
             chargingJournal: chargingJournal,
             peripheralHistory: peripheralHistory,
@@ -293,6 +367,93 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
                 }
             }
         )
+
+        if !settings.hasCompletedOnboarding {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self else { return }
+                self.onboardingController.show(settings: self.settings, notchHUD: self.notchHUD)
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        companionServer?.stop()
+        appWattage?.flush()
+    }
+
+    private func evaluateUPSAlerts(snapshot: BatterySnapshot) {
+        for ups in snapshot.upsDevices {
+            if ups.isOnBatteryBackup {
+                if !upsOnBatteryLatched.contains(ups.id) {
+                    upsOnBatteryLatched.insert(ups.id)
+                    let rem = ups.timeToEmptyMinutes.map { "\($0)m remaining" } ?? "\(ups.percent)%"
+                    notchHUD.show(.alert(
+                        id: "vb.ups.\(ups.id)",
+                        title: "UPS on Battery Backup",
+                        subtitle: "\(ups.name) · \(rem)",
+                        pillText: "\(ups.percent)%",
+                        icon: "bolt.batteryblock.fill",
+                        accent: .red,
+                        duration: 5.5
+                    ))
+                }
+            } else {
+                upsOnBatteryLatched.remove(ups.id)
+            }
+        }
+    }
+
+    private func evaluateThrottleAlert(snapshot: BatterySnapshot) {
+        guard settings.thermalThrottleAlertEnabled else {
+            throttleSince = nil
+            throttleAlertLatched = false
+            return
+        }
+        let cpu = CPUPowerCeilingReader.read(thermalState: snapshot.thermalState)
+        if cpu.isThrottling {
+            if let since = throttleSince {
+                if snapshot.timestamp.timeIntervalSince(since) >= 30.0 && !throttleAlertLatched {
+                    throttleAlertLatched = true
+                    notchHUD.show(.alert(
+                        id: "vb.throttle",
+                        title: "Thermal Throttling",
+                        subtitle: "CPU Ceiling: \(cpu.displayText)",
+                        pillText: "Warm",
+                        icon: "thermometer.high",
+                        accent: VoltPalette.coralRed,
+                        duration: 5.0
+                    ))
+                }
+            } else {
+                throttleSince = snapshot.timestamp
+            }
+        } else {
+            throttleSince = nil
+            throttleAlertLatched = false
+        }
+    }
+
+    private func evaluateStorageHelper(snapshot: BatterySnapshot) {
+        guard settings.storageHelperActive, snapshot.hasBattery else {
+            storageAlertLatched = false
+            return
+        }
+        if (48...52).contains(snapshot.percent) {
+            if !storageAlertLatched {
+                storageAlertLatched = true
+                notchHUD.show(.alert(
+                    id: "vb.storage50",
+                    title: "50% Storage Target Reached",
+                    subtitle: "Safe to shut down and store your Mac.",
+                    pillText: "\(snapshot.percent)%",
+                    icon: "archivebox.fill",
+                    accent: .green,
+                    duration: 5.5
+                ))
+            }
+        } else {
+            storageAlertLatched = false
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

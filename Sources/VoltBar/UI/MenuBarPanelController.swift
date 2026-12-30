@@ -21,6 +21,13 @@ final class MenuBarPanelController: NSObject {
     private let adapterProfiles: AdapterProfileStore
     private let webhooks: WebhookManager
     private let hardwareContext: HardwareContextMonitor
+    private let appWattage: AppWattageTracker
+    private let spikeExplainer: SpikeExplainer
+    private let calibration: CalibrationAssistant
+    private let companionServer: CompanionServer
+    private let calendarNudge: CalendarNudgeManager
+    private let abBenchmark: ABPowerBenchmark
+    private let cloudSync: CloudSettingsSync
     private let sleepBlockers: SleepBlockerInspector
     private let chargingJournal: ChargingJournalStore
     private let peripheralHistory: PeripheralHistoryStore
@@ -59,6 +66,13 @@ final class MenuBarPanelController: NSObject {
         adapterProfiles: AdapterProfileStore,
         webhooks: WebhookManager,
         hardwareContext: HardwareContextMonitor,
+        appWattage: AppWattageTracker,
+        spikeExplainer: SpikeExplainer,
+        calibration: CalibrationAssistant,
+        companionServer: CompanionServer,
+        calendarNudge: CalendarNudgeManager,
+        abBenchmark: ABPowerBenchmark,
+        cloudSync: CloudSettingsSync,
         sleepBlockers: SleepBlockerInspector,
         chargingJournal: ChargingJournalStore,
         peripheralHistory: PeripheralHistoryStore,
@@ -86,6 +100,13 @@ final class MenuBarPanelController: NSObject {
         self.adapterProfiles = adapterProfiles
         self.webhooks = webhooks
         self.hardwareContext = hardwareContext
+        self.appWattage = appWattage
+        self.spikeExplainer = spikeExplainer
+        self.calibration = calibration
+        self.companionServer = companionServer
+        self.calendarNudge = calendarNudge
+        self.abBenchmark = abBenchmark
+        self.cloudSync = cloudSync
         self.sleepBlockers = sleepBlockers
         self.chargingJournal = chargingJournal
         self.peripheralHistory = peripheralHistory
@@ -157,6 +178,13 @@ final class MenuBarPanelController: NSObject {
         .environmentObject(adapterProfiles)
         .environmentObject(webhooks)
         .environmentObject(hardwareContext)
+        .environmentObject(appWattage)
+        .environmentObject(spikeExplainer)
+        .environmentObject(calibration)
+        .environmentObject(companionServer)
+        .environmentObject(calendarNudge)
+        .environmentObject(abBenchmark)
+        .environmentObject(cloudSync)
         .environmentObject(sleepBlockers)
         .environmentObject(chargingJournal)
         .environmentObject(peripheralHistory)
@@ -423,6 +451,10 @@ final class MenuBarPanelController: NSObject {
             button.title = "\(gap)\(formatted)"
             button.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
         }
+        let measured = statusItem.button?.fittingSize.width ?? 0
+        if measured > 0 && abs(uiState.menuBarMeasuredWidthPt - measured) > 0.5 {
+            uiState.menuBarMeasuredWidthPt = measured
+        }
     }
 
     @objc private func handleStatusItemClick(_ sender: NSStatusBarButton) {
@@ -490,6 +522,11 @@ final class MenuBarPanelController: NSObject {
         burnItem.state = settings.burnRateOverlayVisible ? .on : .off
         menu.addItem(burnItem)
 
+        let demoItem = NSMenuItem(title: "Privacy Demo Mode", action: #selector(toggleDemoModeFromMenu), keyEquivalent: "")
+        demoItem.target = self
+        demoItem.state = settings.demoModeEnabled ? .on : .off
+        menu.addItem(demoItem)
+
         if settings.localSyncEnabled && !localSync.nearbyMacs.isEmpty {
             menu.addItem(.separator())
             let macHdr = NSMenuItem(title: "Nearby Macs", action: nil, keyEquivalent: "")
@@ -551,6 +588,10 @@ final class MenuBarPanelController: NSObject {
     @objc private func toggleBurnRateOverlayFromMenu() {
         burnRateOverlay.toggle()
         burnRateOverlay.update(snapshot: monitor.snapshot, settings: settings)
+    }
+
+    @objc private func toggleDemoModeFromMenu() {
+        settings.demoModeEnabled.toggle()
     }
 
     @objc private func openDevicesTabFromMenu() {
@@ -717,6 +758,12 @@ final class MenuBarPanelController: NSObject {
                 if !self.uiState.isPinned {
                     self.closePanel()
                 }
+                return nil
+            }
+            if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .shift],
+               let chars = event.charactersIgnoringModifiers?.lowercased(), chars == "d" {
+                self.settings.demoModeEnabled.toggle()
+                Haptics.alignment()
                 return nil
             }
             if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,

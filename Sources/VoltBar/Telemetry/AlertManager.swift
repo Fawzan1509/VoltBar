@@ -5,6 +5,7 @@ import UserNotifications
 
 final class AlertManager {
     private var unplugLatched = false
+    private var fullLatched = false
     private var hybridDrainLatched = false
     private var lowLatched = false
     private var heatLatched = false
@@ -88,9 +89,20 @@ final class AlertManager {
                     hudAccent: .orange,
                     skipNotch: true
                 )
+                sendPushIfEnabled(.drainOnAC, title: title, message: body, colorHex: 0xF59E0B)
             }
         } else if !snapshot.isPluggedIn || snapshot.batteryPowerW > 0.25 {
             hybridDrainLatched = false
+        }
+
+        // Fully charged phone push
+        if snapshot.isPluggedIn && snapshot.isFullyCharged {
+            if !fullLatched {
+                fullLatched = true
+                sendPushIfEnabled(.fullyCharged, title: "Mac Fully Charged (100%)", message: "Your Mac finished charging on AC.", colorHex: 0x22C55E)
+            }
+        } else if !snapshot.isPluggedIn || snapshot.percent <= 95 {
+            fullLatched = false
         }
 
         // 1. Unplug reminder
@@ -123,6 +135,7 @@ final class AlertManager {
                     skipNotch: true
                 )
                 webhooks.fire(event: .unplugTargetReached, snapshot: snapshot, enabledGlobally: settings.webhooksEnabled)
+                sendPushIfEnabled(.unplug80, title: "Unplug Reminder — \(snapshot.percent)%", message: "Your Mac reached your \(settings.unplugTargetPercent)% charge target.", colorHex: 0x22C55E)
             }
         } else if !snapshot.isPluggedIn || snapshot.percent <= settings.unplugTargetPercent - 5 {
             unplugLatched = false
@@ -201,6 +214,7 @@ final class AlertManager {
                         hudAccent: VoltPalette.coralRed,
                         skipNotch: true
                     )
+                    sendPushIfEnabled(.clamshellHeat, title: "Clamshell Heat Guard", message: msg, colorHex: 0xEF4444)
                 }
             } else if (snapshot.effectiveTemperatureC ?? 0) < 36.0 && !thermalHigh {
                 clamshellHeatLatched = false
@@ -271,6 +285,7 @@ final class AlertManager {
                     suppressWhenMirroring: false
                 )
                 let mins = snapshot.effectiveTimeEstimateMinutes(mode: settings.timeEstimateMode)
+                sendPushIfEnabled(.critical, title: "Critical Battery — \(snapshot.percent)%", message: "Plug in immediately to avoid shutdown.", colorHex: 0xEF4444)
                 if settings.hudStyle == .notch {
                     notchHUD.show(.critical(percent: snapshot.percent, minutesLeft: mins))
                 } else {
@@ -433,6 +448,22 @@ final class AlertManager {
             body: "Battery reached your \(threshold)% safety threshold while unplugged.",
             hudIcon: "cup.and.saucer.fill",
             hudAccent: .orange
+        )
+    }
+
+    private func sendPushIfEnabled(_ key: PushEventKey, title: String, message: String, colorHex: Int) {
+        guard settings.pushEnabledEvents.contains(key.rawValue) else { return }
+        let hasCreds = !settings.pushEndpointOrTopic.isEmpty || (!settings.pushToken.isEmpty && !settings.pushChatOrUserID.isEmpty)
+        guard hasCreds else { return }
+        webhooks.sendPush(
+            preset: settings.pushPreset,
+            endpointOrTopic: settings.pushEndpointOrTopic,
+            token: settings.pushToken,
+            chatOrUserID: settings.pushChatOrUserID,
+            title: title,
+            message: message,
+            colorHex: colorHex,
+            completion: { _ in }
         )
     }
 
