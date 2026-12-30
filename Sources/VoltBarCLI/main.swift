@@ -22,8 +22,9 @@ private func printUsage() {
     Usage:
       voltbar status [--json]   Charge %, state, battery/system watts, temp, time remaining
       voltbar health [--json]   macOS/raw health %, cycles, design/full capacity, battery age
-      voltbar power  [--json]   Adapter, negotiated USB-PD V/A/W, thermal state, fan RPMs
+      voltbar power  [--json]   Adapter, negotiated USB-PD V/A/W, PDOs, thermal state, fan RPMs
       voltbar cells  [--json]   Per-cell voltages (mV), spread delta, and lifetime stats
+      voltbar devices [--json]  Cached connected peripherals from VoltBar app
       voltbar --help            Show this help message
       voltbar --version         Print version
     """)
@@ -45,6 +46,21 @@ let r = reader.read()
 switch command {
 case "status":
     struct StatusOut: Codable {
+        var chargePercent: Int
+        var isPluggedIn: Bool
+        var isCharging: Bool
+        var isOnHold: Bool
+        var batteryWatts: Double
+        var systemWatts: Double?
+        var adapterWatts: Int?
+        var temperatureC: Double?
+        var timeRemainingMinutes: Int?
+        var healthPercent: Int?
+        var cycleCount: Int
+        var keepAwakeActive: Bool
+        var tripBudgetWatts: Double?
+        var timestamp: String
+        // Legacy snake_case aliases for backwards compatibility with existing scripts
         var percent: Int
         var plugged_in: Bool
         var charging: Bool
@@ -55,14 +71,42 @@ case "status":
         var time_remaining_min: Int?
     }
     let timeMin = r.isCharging ? r.timeToFullMinutes : (!r.isPluggedIn ? r.timeToEmptyMinutes : nil)
+    let wSnap = WidgetSnapshotStore.read()
+    let battW = (r.batteryPowerW * 100).rounded() / 100
+    let sysW = r.smcSystemPowerW.map { ($0 * 100).rounded() / 100 }
+    let tempC = r.effectiveTemperatureC.map { ($0 * 10).rounded() / 10 }
+    let tripEnd = UserDefaults(suiteName: "local.voltbar.app")?.double(forKey: "vb.tripBudgetTargetEnd") ?? 0
+    let tripReserve = UserDefaults(suiteName: "local.voltbar.app")?.integer(forKey: "vb.tripBudgetReservePercent") ?? 10
+    let tripWatts: Double? = {
+        guard !r.isPluggedIn, tripEnd > Date().timeIntervalSince1970 else { return nil }
+        let remHrs = (tripEnd - Date().timeIntervalSince1970) / 3600.0
+        guard remHrs > 0.05, r.rawMaxCapacitymAh > 0, r.effectiveVoltageV > 5 else { return nil }
+        let usablemAh = max(0, Double(r.currentChargemAh) - Double(r.rawMaxCapacitymAh) * Double(tripReserve) / 100.0)
+        return ((usablemAh * r.effectiveVoltageV / 1000.0) / remHrs * 10).rounded() / 10
+    }()
+    let isoNow = ISO8601DateFormatter().string(from: r.timestamp)
     let out = StatusOut(
+        chargePercent: r.percent,
+        isPluggedIn: r.isPluggedIn,
+        isCharging: r.isCharging,
+        isOnHold: r.isOnHold,
+        batteryWatts: battW,
+        systemWatts: sysW,
+        adapterWatts: r.isPluggedIn ? r.adapter?.watts : nil,
+        temperatureC: tempC,
+        timeRemainingMinutes: timeMin,
+        healthPercent: r.headlineHealthPercent,
+        cycleCount: r.cycleCount,
+        keepAwakeActive: wSnap?.keepAwakeActive ?? false,
+        tripBudgetWatts: tripWatts,
+        timestamp: isoNow,
         percent: r.percent,
         plugged_in: r.isPluggedIn,
         charging: r.isCharging,
         on_hold: r.isOnHold,
-        power_w: (r.batteryPowerW * 100).rounded() / 100,
-        system_w: r.smcSystemPowerW.map { ($0 * 100).rounded() / 100 },
-        temp_c: r.effectiveTemperatureC.map { ($0 * 10).rounded() / 10 },
+        power_w: battW,
+        system_w: sysW,
+        temp_c: tempC,
         time_remaining_min: timeMin
     )
     if wantJSON {
@@ -178,6 +222,19 @@ case "cells":
             if let lo = lt.minTemperatureC { print(String(format: "Min Temp:     %.1f°C", lo)) }
             if let mc = lt.maxChargeCurrentA { print(String(format: "Max Charge:   %.1f A", mc)) }
             if let md = lt.maxDischargeCurrentA { print(String(format: "Max Disch:    %.1f A", md)) }
+        }
+    }
+
+case "devices":
+    let wSnap = WidgetSnapshotStore.read()
+    let list = wSnap?.peripherals ?? []
+    if wantJSON {
+        emitJSON(list)
+    } else if list.isEmpty {
+        print("No cached peripherals (open Devices tab in VoltBar to scan).")
+    } else {
+        for p in list {
+            print("\(p.name): \(p.percent)% (\(p.kind))")
         }
     }
 

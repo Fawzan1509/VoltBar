@@ -8,6 +8,9 @@ public struct SMCTelemetry {
     public var systemPowerW: Double?
     public var batteryTempC: Double?
     public var fanRPMs: [Int] = []
+    public var fanCount: Int = 0
+    public var fans: [FanReading] = []
+    public var thermalSensors: [ThermalSensorReading] = []
     public init() {}
 }
 
@@ -51,7 +54,11 @@ public final class SMCReader {
         }
         out.systemPowerW = readSystemPower()
         out.batteryTempC = readBatteryTemp()
-        out.fanRPMs = readFans()
+        let fanDetails = readFanDetails()
+        out.fanCount = fanDetails.count
+        out.fans = fanDetails.fans
+        out.fanRPMs = fanDetails.fans.map(\.rpm).filter { $0 > 0 }
+        out.thermalSensors = readThermalSensors()
 
         if out.batteryCurrentA == nil && out.batteryVoltageV == nil && out.systemPowerW == nil && out.batteryTempC == nil {
             consecutiveFailures += 1
@@ -193,6 +200,10 @@ public final class SMCReader {
             let raw = UInt16(res.bytes[0]) | (UInt16(res.bytes[1]) << 8)
             return Double(raw)
         }
+        let ui8Type = fourCC("ui8 ")
+        if res.type == ui8Type, let first = res.bytes.first {
+            return Double(first)
+        }
         return nil
     }
 
@@ -225,13 +236,53 @@ public final class SMCReader {
         return vals.reduce(0, +) / Double(vals.count)
     }
 
-    private func readFans() -> [Int] {
-        var rpms: [Int] = []
-        for k in Self.fanKeys {
-            if let rpm = readNumeric(key: k), rpm > 0, rpm < 15000 {
-                rpms.append(Int(rpm.rounded()))
+    private func readFanDetails() -> (count: Int, fans: [FanReading]) {
+        let reportedCount = readNumeric(key: "FNum").map { Int($0.rounded()) }
+        if reportedCount == 0 {
+            return (0, [])
+        }
+        let maxToProbe = max(0, min(4, reportedCount ?? 2))
+        var result: [FanReading] = []
+        for idx in 0..<maxToProbe {
+            let curKey = "F\(idx)Ac"
+            let maxKey = "F\(idx)Mx"
+            if let rpm = readNumeric(key: curKey), rpm >= 0, rpm < 15000 {
+                let maxRPM = readNumeric(key: maxKey).flatMap { $0 > 500 && $0 < 20000 ? Int($0.rounded()) : nil }
+                result.append(FanReading(index: idx, rpm: Int(rpm.rounded()), maxRPM: maxRPM))
             }
         }
-        return rpms
+        return (reportedCount ?? result.count, result)
+    }
+
+    private func readThermalSensors() -> [ThermalSensorReading] {
+        // Known read-only Apple Silicon SMC thermal keys (defensively ignoring missing/0°C/out-of-range values).
+        let candidates: [(key: String, label: String)] = [
+            ("Tp09", "SoC / CPU"),
+            ("Tp01", "SoC Core"),
+            ("Tp05", "CPU Cluster"),
+            ("Tc0P", "CPU Proximity"),
+            ("Tg05", "GPU Cluster"),
+            ("TH0x", "NAND / SSD"),
+            ("TH0A", "SSD Flash"),
+            ("TB0T", "Battery 1"),
+            ("TB1T", "Battery 2"),
+            ("Ts0P", "Palm Rest"),
+            ("Tm0P", "Enclosure")
+        ]
+        var seenLabels = Set<String>()
+        var readings: [ThermalSensorReading] = []
+        for item in candidates {
+            if let t = readNumeric(key: item.key), t > 5.0, t < 115.0 {
+                // Keep first valid representative for duplicate families like Battery / SoC
+                let group = item.label.components(separatedBy: " ").first ?? item.label
+                if group == "SoC" || group == "CPU" || group == "SSD" || group == "NAND" {
+                    let normGroup = (group == "NAND" ? "SSD" : (group == "CPU" ? "SoC" : group))
+                    if seenLabels.contains(normGroup) { continue }
+                    seenLabels.insert(normGroup)
+                }
+                readings.append(ThermalSensorReading(key: item.key, label: item.label, celsius: t))
+            }
+        }
+        return readings
     }
 }

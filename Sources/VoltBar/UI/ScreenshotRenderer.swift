@@ -167,6 +167,24 @@ enum ScreenshotRenderer {
         ])
         let webhooks = WebhookManager()
         let hardwareContext = HardwareContextMonitor()
+        let sleepBlockers = SleepBlockerInspector()
+        let chargingJournal = ChargingJournalStore(previewEntries: [
+            ChargingJournalEntry(
+                startTime: now.addingTimeInterval(-3600 * 5),
+                endTime: now.addingTimeInterval(-3600 * 4.4),
+                startPercent: 32,
+                endPercent: 80,
+                whAdded: 31.2,
+                peakWatts: 62.4,
+                avgWatts: 41.0,
+                peakTempC: 35.8,
+                adapterName: "96W USB-C",
+                adapterWatts: 96
+            )
+        ])
+        let peripheralHistory = PeripheralHistoryStore(previewForecasts: [:])
+        let keepAwakePreview = KeepAwakeManager()
+        let automationEngine = AutomationEngine(settings: settings, keepAwake: keepAwakePreview, notchHUD: notchHUD)
         let nvmeReader = NVMeSMARTReader()
         let stressTester = ChargerStressTester()
         let sessionApps = SessionAppTracker()
@@ -253,6 +271,10 @@ enum ScreenshotRenderer {
             .environmentObject(adapterProfiles)
             .environmentObject(webhooks)
             .environmentObject(hardwareContext)
+            .environmentObject(sleepBlockers)
+            .environmentObject(chargingJournal)
+            .environmentObject(peripheralHistory)
+            .environmentObject(automationEngine)
             .environmentObject(nvmeReader)
             .environmentObject(stressTester)
             .environmentObject(sessionApps)

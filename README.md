@@ -4,8 +4,9 @@ A lightweight, native macOS menu bar battery, power, and peripheral monitor buil
 
 - **Zero root helpers, sudoers rules, or private frameworks**
 - **Native Apple Liquid Glass** (`NSGlassEffectView` on macOS 26+/27+, `NSVisualEffectView` vibrancy fallback on macOS 14–25) with a one-click **Glass / Solid** toggle
-- **Custom Retina vector menu bar icons** (`voltRing`, `voltBolt`, `powerGauge`, `sparkline`) — no battery-box duplication alongside macOS's native battery icon
+- **Custom Retina vector menu bar icons** (`voltRing`, `voltBolt`, `powerGauge`, `sparkline`, **`prismBolt`**) — no battery-box duplication alongside macOS's native battery icon
 - **Low idle overhead** via adaptive polling (`3 s` open / `30 s` background / `45 s` Low Power Mode) and coalesced timer tolerances
+- **Power-user diagnostics & automations (v2.1.0):** Live **Power Flow** (`Wall Input → System Load + Battery`), **Hybrid Drain (Drain-on-AC)** alerts, **USB-PD PDO rail chips** (60W/100W cable-cap detection), pure public-API **Sleep Blocker Inspector** (`IOPMCopyAssertionsByProcess`), **Overnight Sleep Drain Autopsy** (`IOPMrootDomain`), **Fans & Apple Silicon Thermal Sensors** map, **Smart Plug Charge Limiter** (Home Assistant / Shelly / HomeKit Shortcut), **Auto Keep Awake Apps** (`NSWorkspace`), **Charging Rules Engine**, **Zen Menu Bar Mode**, **Trip/Flight Wattage Budget**, **Charging Session Journal** & **Electricity Cost Tracker**, **Peripheral Days-Remaining Forecast**, **Pinned Micro-Activity Pill**, draggable **Floating Burn-Rate Mini Pill (`⌘B`)**, macOS 26+ **`LivePowerControlWidget`**, **Custom Sound Cues**, and enriched **`voltbar status --json` / `devices --json`** CLI integrations (SketchyBar, Raycast, Stream Deck).
 
 ## Features
 
@@ -32,6 +33,7 @@ voltbar status --json
 voltbar health --json
 voltbar power --json
 voltbar cells --json
+voltbar devices --json
 ```
 
 ## Optional Notes
@@ -47,7 +49,7 @@ voltbar cells --json
 ## Install
 
 ### Option 1: Prebuilt DMG (Recommended)
-1. Download `VoltBar-v1.6.0-arm64.dmg` (or latest `.dmg`) from [GitHub Releases](https://github.com/Fawzan1509/VoltBar/releases).
+1. Download `VoltBar-v2.1.0-arm64.dmg` (or latest `.dmg`) from [GitHub Releases](https://github.com/Fawzan1509/VoltBar/releases).
 2. Open it and drag **VoltBar.app** into **Applications**.
 3. Because community builds are ad-hoc signed, right-click **VoltBar.app** → **Open** on first launch, or run:
    ```bash

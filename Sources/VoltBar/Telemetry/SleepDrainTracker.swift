@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import IOKit
 
 final class SleepDrainTracker: ObservableObject {
     @Published private(set) var lastSession: SleepSession?
@@ -100,9 +101,9 @@ final class SleepDrainTracker: ObservableObject {
             let pctLost = max(0, pre.percent - nowSnap.percent)
             let mAhLost = max(0, pre.currentChargemAh - nowSnap.currentChargemAh)
 
-            // Parse DarkWake / wake reasons off the main thread strictly inside [sleep, wake]
+            // Read public IOPMrootDomain wake metadata (zero root, zero pmset subprocess).
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let wakeInfo = Self.parseWakeReasons(from: pre.timestamp, to: wakeTime)
+                let wakeReasons = Self.readRootDomainWakeReasons()
                 DispatchQueue.main.async {
                     guard let self else { return }
                     let session = SleepSession(
@@ -113,8 +114,8 @@ final class SleepDrainTracker: ObservableObject {
                         percentLost: pctLost,
                         mAhLost: mAhLost,
                         durationSeconds: duration,
-                        darkWakeCount: wakeInfo.darkWakeCount,
-                        wakeReasons: wakeInfo.topReasons
+                        darkWakeCount: wakeReasons.isEmpty ? nil : wakeReasons.count,
+                        wakeReasons: wakeReasons.isEmpty ? nil : wakeReasons
                     )
 
                     self.lastSession = session
@@ -126,80 +127,34 @@ final class SleepDrainTracker: ObservableObject {
                         self.appendSession(session)
                     }
 
-                    if let settings = self.settings, let alerts = self.alerts,
-                       settings.sleepDrainAlertEnabled && pctLost >= settings.sleepDrainThreshold {
-                        alerts.notifySleepDrain(session: session, threshold: settings.sleepDrainThreshold)
+                    if let settings = self.settings, let alerts = self.alerts, settings.sleepDrainAlertEnabled {
+                        let minSeconds = TimeInterval(max(1, settings.sleepAutopsyMinHours) * 3600)
+                        let pctPerHrHit = duration >= minSeconds && session.drainRatePerHour >= settings.sleepDrainAlertPercentPerHour
+                        let legacyHit = pctLost >= settings.sleepDrainThreshold
+                        if pctPerHrHit || legacyHit {
+                            alerts.notifySleepDrain(session: session, threshold: settings.sleepDrainThreshold)
+                        }
                     }
                 }
             }
         }
     }
 
-    private static func parseWakeReasons(from start: Date, to end: Date) -> (darkWakeCount: Int, topReasons: [String]) {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-        proc.arguments = ["-g", "log"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
+    private static func readRootDomainWakeReasons() -> [String] {
+        let rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard rootDomain != 0 else { return [] }
+        defer { IOObjectRelease(rootDomain) }
 
-        do {
-            try proc.run()
-        } catch {
-            return (0, [])
-        }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        guard let output = String(data: data, encoding: .utf8) else { return (0, []) }
-
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
-
-        var darkWakes = 0
-        var counts: [String: Int] = [:]
-
-        for raw in output.split(separator: "\n") {
-            let line = String(raw)
-            guard line.contains("DarkWake") || line.contains("Wake from") else { continue }
-            guard line.count >= 25 else { continue }
-            let prefix = String(line.prefix(25))
-            guard let ts = df.date(from: prefix), ts >= start, ts <= end else { continue }
-
-            if line.contains("DarkWake") {
-                darkWakes += 1
+        var reasons: [String] = []
+        for key in ["Wake Reason", "LastWakeReason"] {
+            if let prop = IORegistryEntryCreateCFProperty(rootDomain, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String {
+                let cleaned = prop.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty && !reasons.contains(cleaned) {
+                    reasons.append(cleaned)
+                }
             }
-
-            let label = classifyWakeReason(line)
-            counts[label, default: 0] += 1
         }
-
-        let top = counts
-            .sorted { $0.value > $1.value }
-            .prefix(3)
-            .map { $0.key }
-
-        return (darkWakes, Array(top))
-    }
-
-    private static func classifyWakeReason(_ line: String) -> String {
-        let lower = line.lowercased()
-        if lower.contains("bt") || lower.contains("bluetooth") || lower.contains("airplay") || lower.contains("blue") {
-            return "Bluetooth"
-        }
-        if lower.contains("rtc") || lower.contains("alarm") || lower.contains("maintenance") {
-            return "RTC Alarm"
-        }
-        if lower.contains("network") || lower.contains("en0") || lower.contains("wlan") || lower.contains("wifi") || lower.contains("spindump") || lower.contains("tcpkeepalive") || lower.contains("powernap") {
-            return "Network / Power Nap"
-        }
-        if lower.contains("usb") || lower.contains("lid") || lower.contains("xhci") || lower.contains("clamshell") {
-            return "USB / Lid"
-        }
-        if lower.contains("useractivity") || lower.contains("hid") || lower.contains("keyboard") || lower.contains("trackpad") {
-            return "User Activity"
-        }
-        return "System Maintenance"
+        return reasons
     }
 
     private func loadSessions() {

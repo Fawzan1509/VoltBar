@@ -13,6 +13,7 @@ struct SettingsTab: View {
     @EnvironmentObject private var sleepTracker: SleepDrainTracker
     @EnvironmentObject private var sessionApps: SessionAppTracker
     @EnvironmentObject private var webhooks: WebhookManager
+    @EnvironmentObject private var automationEngine: AutomationEngine
     @EnvironmentObject private var uiState: UIState
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var searchFocused: Bool
@@ -144,18 +145,26 @@ struct SettingsTab: View {
                         Text("Icon Style")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
-                        HStack(spacing: 6) {
+                        LazyVGrid(columns: [
+                            GridItem(.flexible(), spacing: 6),
+                            GridItem(.flexible(), spacing: 6),
+                            GridItem(.flexible(), spacing: 6)
+                        ], spacing: 6) {
                             ForEach(MenuBarIconStyle.allCases) { style in
                                 let selected = settings.menuBarIconStyle == style
                                 let key = "mbicon.\(style.rawValue)"
                                 let hovered = uiState.hoveredControl == key
+                                let useSemantic = style == .prismBolt && settings.prismBoltSemanticColor
                                 let preview = MenuBarIconRenderer.render(
                                     style: style,
                                     snapshot: monitor.snapshot,
                                     menuBarMode: settings.menuBarMode,
                                     sparklineWatts: style == .sparkline
                                         ? history.recentSparklineWatts(currentW: monitor.snapshot.smcSystemPowerW ?? abs(monitor.snapshot.batteryPowerW))
-                                        : []
+                                        : [],
+                                    prismSemanticColor: settings.prismBoltSemanticColor,
+                                    criticalThreshold: settings.criticalAlertThreshold,
+                                    isDarkMenuBar: colorScheme == .dark
                                 )
                                 Button {
                                     Haptics.alignment()
@@ -163,12 +172,14 @@ struct SettingsTab: View {
                                 } label: {
                                     HStack(spacing: 5) {
                                         Image(nsImage: preview)
-                                            .renderingMode(.template)
+                                            .renderingMode(useSemantic ? .original : .template)
                                             .resizable()
                                             .interpolation(.high)
-                                            .frame(width: 15, height: 15)
+                                            .frame(width: 16, height: 16)
                                         Text(style.title)
-                                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                            .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
                                     }
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
@@ -189,6 +200,87 @@ struct SettingsTab: View {
                                 .onHover { uiState.hoveredControl = $0 ? key : (uiState.hoveredControl == key ? nil : uiState.hoveredControl) }
                             }
                         }
+
+                        if settings.menuBarIconStyle == .prismBolt {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Semantic Color")
+                                        .font(.system(size: 11))
+                                    Text("Emerald charging · Amber hold · Red critical")
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                Spacer()
+                                Toggle("", isOn: $settings.prismBoltSemanticColor)
+                                    .toggleStyle(.switch)
+                                    .labelsHidden()
+                                    .controlSize(.mini)
+                            }
+                            .padding(.top, 2)
+                        }
+                    }
+                    Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Zen Menu Bar Mode")
+                                .font(.system(size: 11.5))
+                            Text("Icon-only in healthy comfort state; expands on demand")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.zenMenuBarEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    if settings.zenMenuBarEnabled {
+                        HStack(spacing: 8) {
+                            Stepper("Low \(settings.zenLowPercent)%", value: $settings.zenLowPercent, in: 10...60, step: 5)
+                                .font(.system(size: 9.5))
+                                .monospacedDigit()
+                            Stepper("High \(settings.zenHighPercent)%", value: $settings.zenHighPercent, in: 60...100, step: 5)
+                                .font(.system(size: 9.5))
+                                .monospacedDigit()
+                        }
+                        HStack {
+                            Text("Expand above \(Int(settings.zenWattThreshold))W")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                            Spacer()
+                            Slider(value: $settings.zenWattThreshold, in: 10...80, step: 5)
+                                .frame(width: 120)
+                        }
+                    }
+                    Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Pinned Micro-Activity Pill")
+                                .font(.system(size: 11.5))
+                            Text("Keep Awake, Stress Test, or ≥45W fast charging")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.pinnedActivityPillEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Floating Burn-Rate Pill (⌘B)")
+                                .font(.system(size: 11.5))
+                            Text("Draggable compact watts, temp & time capsule")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.burnRateOverlayVisible)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
                     }
                     Divider().opacity(0.4)
                     HStack {
@@ -348,6 +440,22 @@ struct SettingsTab: View {
 
                     Divider().opacity(0.4)
                     HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Hybrid Drain Alert (AC)")
+                                .font(.system(size: 11.5))
+                            Text("Warns if draining ≥2W while plugged in for 45s+")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.hybridDrainAlertEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
                         Text("Sleep Drain Alert (\(settings.sleepDrainThreshold)%)")
                             .font(.system(size: 11.5))
                         Spacer()
@@ -361,6 +469,37 @@ struct SettingsTab: View {
                             get: { Double(settings.sleepDrainThreshold) },
                             set: { settings.sleepDrainThreshold = Int($0.rounded()) }
                         ), in: 3...15, step: 1)
+                        HStack {
+                            Stepper("Min \(settings.sleepAutopsyMinHours)h", value: $settings.sleepAutopsyMinHours, in: 1...12)
+                                .font(.system(size: 9.5))
+                                .monospacedDigit()
+                            Spacer()
+                            Stepper(String(format: "%.1f%%/hr", settings.sleepDrainAlertPercentPerHour), value: $settings.sleepDrainAlertPercentPerHour, in: 0.5...5.0, step: 0.5)
+                                .font(.system(size: 9.5))
+                                .monospacedDigit()
+                        }
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("Peripheral Low-Days Alert (≤1d)")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.peripheralLowDaysAlertEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("Nearby Mac Alerts (≥95% / <15%)")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.nearbyMacAlertsEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
                     }
 
                     Divider().opacity(0.4)
@@ -714,9 +853,27 @@ struct SettingsTab: View {
             }
             }
 
-            if matches("automation webhooks scripts smart plug home assistant") {
-                SectionLabel(text: "Automation & Webhooks")
+            if matches("automation webhooks scripts smart plug home assistant shelly homekit keep awake apps rules shortcuts") {
+                SectionLabel(text: "Automations")
+                smartPlugCard
+                autoKeepAwakeAppsCard
+                chargingRulesCard
                 webhooksCard
+            }
+
+            if matches("sound cues audio glass tink pop hero submarine funk") {
+                SectionLabel(text: "Sound Cues")
+                soundCuesCard
+            }
+
+            if matches("electricity cost kwh currency rate trip budget reserve") {
+                SectionLabel(text: "Energy & Trip Budget")
+                energySettingsCard
+            }
+
+            if matches("integrations cli json sketchybar raycast stream deck") {
+                SectionLabel(text: "Integrations & CLI")
+                integrationsCard
             }
 
             if matches("overview layout reorder hide cards power budget last sleep unplug keep awake") {
@@ -1041,6 +1198,431 @@ struct SettingsTab: View {
         }
     }
 
+    private var smartPlugCard: some View {
+        VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Smart Plug Charge Limiter")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Auto-off at \(settings.smartPlugHighPercent)% · Auto-on at \(settings.smartPlugLowPercent)%")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $settings.smartPlugEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                }
+
+                if settings.smartPlugEnabled {
+                    HStack(spacing: 5) {
+                        ForEach(SmartPlugPreset.allCases) { preset in
+                            Button {
+                                Haptics.alignment()
+                                settings.smartPlugActionType = preset.actionType
+                                if settings.smartPlugOffTarget.isEmpty { settings.smartPlugOffTarget = preset.offPlaceholder }
+                                if settings.smartPlugOnTarget.isEmpty { settings.smartPlugOnTarget = preset.onPlaceholder }
+                            } label: {
+                                Text(preset.title)
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 3.5)
+                                    .background(Color.primary.opacity(0.07), in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Stepper("Off \(settings.smartPlugHighPercent)%", value: $settings.smartPlugHighPercent, in: 50...100, step: 5)
+                            .font(.system(size: 9.5))
+                            .monospacedDigit()
+                        Stepper("On \(settings.smartPlugLowPercent)%", value: $settings.smartPlugLowPercent, in: 10...70, step: 5)
+                            .font(.system(size: 9.5))
+                            .monospacedDigit()
+                    }
+
+                    Picker("Action", selection: $settings.smartPlugActionType) {
+                        ForEach(SmartPlugActionType.allCases) { t in
+                            Text(t.title).tag(t)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    TextField("Off URL or Shortcut name", text: $settings.smartPlugOffTarget)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 9.5))
+                    TextField("On URL or Shortcut name", text: $settings.smartPlugOnTarget)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 9.5))
+
+                    HStack(spacing: 6) {
+                        Button {
+                            Haptics.alignment()
+                            automationEngine.fireSmartPlug(turnOn: false)
+                        } label: {
+                            Text("Test Off")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3.5)
+                                .background(Color.primary.opacity(0.08), in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            Haptics.alignment()
+                            automationEngine.fireSmartPlug(turnOn: true)
+                        } label: {
+                            Text("Test On")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3.5)
+                                .background(Color.primary.opacity(0.08), in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer()
+                        if let st = automationEngine.smartPlugLastStatus {
+                            Text(st)
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var autoKeepAwakeAppsCard: some View {
+        VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Auto Keep Awake Apps")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Zero-polling NSWorkspace launch/exit observers")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                    Button {
+                        Haptics.alignment()
+                        automationEngine.pickApplicationToWatch()
+                    } label: {
+                        Text("Add App…")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack {
+                    Text("Mode")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("", selection: $settings.autoKeepAwakeMode) {
+                        Text("Mac").tag(AwakeMode.mac)
+                        Text("Display").tag(AwakeMode.display)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 120)
+                }
+
+                HStack {
+                    Text("Battery Floor (\(settings.autoKeepAwakeMinBattery)%)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Spacer()
+                    Slider(value: Binding(
+                        get: { Double(settings.autoKeepAwakeMinBattery) },
+                        set: { settings.autoKeepAwakeMinBattery = Int($0.rounded()) }
+                    ), in: 5...50, step: 5)
+                    .frame(width: 120)
+                }
+
+                if settings.autoKeepAwakeBundleIDs.isEmpty {
+                    Text("No watched apps added yet.")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                } else {
+                    ForEach(settings.autoKeepAwakeBundleIDs, id: \.self) { bid in
+                        let item = AutomationEngine.resolveAppItem(bundleID: bid)
+                        HStack(spacing: 7) {
+                            if let icon = item.icon {
+                                Image(nsImage: icon).resizable().frame(width: 16, height: 16)
+                            }
+                            Text(item.name)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                            Spacer()
+                            Button {
+                                settings.autoKeepAwakeBundleIDs.removeAll { $0 == bid }
+                                automationEngine.refreshRunningWatchedApps()
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 20, height: 20)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var chargingRulesCard: some View {
+        VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Charging Rules")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Edge-triggered rules with hysteresis")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                    Button {
+                        Haptics.alignment()
+                        settings.automationRules.append(AutomationRule())
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Add Charging Rule")
+                }
+
+                if settings.automationRules.isEmpty {
+                    Text("Tip: Pair a rule with an Apple Shortcut \"Set Low Power Mode\" for zero-root power switching.")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                } else {
+                    ForEach(settings.automationRules.indices, id: \.self) { idx in
+                        let rule = settings.automationRules[idx]
+                        Divider().opacity(0.35)
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 6) {
+                                Toggle("", isOn: Binding(
+                                    get: { settings.automationRules[idx].enabled },
+                                    set: { settings.automationRules[idx].enabled = $0 }
+                                ))
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                                .controlSize(.mini)
+
+                                Picker("", selection: Binding(
+                                    get: { settings.automationRules[idx].trigger },
+                                    set: { settings.automationRules[idx].trigger = $0 }
+                                )) {
+                                    ForEach(AutomationTrigger.allCases) { t in
+                                        Text(t.title).tag(t)
+                                    }
+                                }
+                                .labelsHidden()
+
+                                Button {
+                                    settings.automationRules.remove(at: idx)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 20, height: 20)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            if rule.trigger.needsThreshold {
+                                Stepper(
+                                    rule.trigger == .tempAbove ? "Threshold: \(Int(rule.threshold))°C" : "Threshold: \(Int(rule.threshold))%",
+                                    value: Binding(
+                                        get: { settings.automationRules[idx].threshold },
+                                        set: { settings.automationRules[idx].threshold = $0 }
+                                    ),
+                                    in: 5...99,
+                                    step: rule.trigger == .tempAbove ? 1 : 5
+                                )
+                                .font(.system(size: 9.5))
+                                .monospacedDigit()
+                            }
+
+                            Picker("Action", selection: Binding(
+                                get: { settings.automationRules[idx].actionType },
+                                set: { settings.automationRules[idx].actionType = $0 }
+                            )) {
+                                ForEach(AutomationActionType.allCases) { a in
+                                    Text(a.title).tag(a)
+                                }
+                            }
+                            .font(.system(size: 9.5))
+
+                            if rule.actionType != .keepAwake {
+                                TextField("Shortcut name, URL, sound, or notice", text: Binding(
+                                    get: { settings.automationRules[idx].actionPayload },
+                                    set: { settings.automationRules[idx].actionPayload = $0 }
+                                ))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 9.5))
+                            }
+
+                            if let ts = rule.lastTriggeredAt {
+                                Text("Last fired: \(ts.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
+                                    .font(.system(size: 8.5))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var soundCuesCard: some View {
+        VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Custom Sound Cues")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    Toggle("", isOn: $settings.soundCuesEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                }
+                if settings.soundCuesEnabled {
+                    soundCueRow("Plug-In", selection: $settings.soundCuePlugIn)
+                    soundCueRow("Unplug Target", selection: $settings.soundCueUnplugTarget)
+                    soundCueRow("Critical Battery", selection: $settings.soundCueCritical)
+                    soundCueRow("Rule Triggered", selection: $settings.soundCueRuleTriggered)
+                }
+            }
+        }
+    }
+
+    private func soundCueRow(_ label: String, selection: Binding<SoundCueOption>) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Picker("", selection: selection) {
+                ForEach(SoundCueOption.allCases) { opt in
+                    Text(opt.title).tag(opt)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 96)
+            Button {
+                SoundCuePlayer.playPreview(selection.wrappedValue)
+            } label: {
+                Image(systemName: "speaker.wave.2")
+                    .font(.system(size: 10))
+                    .frame(width: 22, height: 22)
+                    .background(Color.primary.opacity(0.06), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Preview sound")
+        }
+    }
+
+    private var energySettingsCard: some View {
+        VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("Currency")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    TextField("$", text: $settings.energyCurrency)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 48)
+                        .font(.system(size: 10.5))
+                    Spacer()
+                    Text("Rate / kWh")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    TextField("0.15", value: $settings.energyRatePerKWh, format: .number)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 60)
+                        .font(.system(size: 10.5))
+                }
+                Divider().opacity(0.35)
+                HStack {
+                    Text("Trip Budget Reserve Floor (\(settings.tripBudgetReservePercent)%)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Spacer()
+                    Stepper("", value: $settings.tripBudgetReservePercent, in: 0...30, step: 5)
+                        .labelsHidden()
+                }
+            }
+        }
+    }
+
+    private var integrationsCard: some View {
+        let snippets: [(String, String, String)] = [
+            ("SketchyBar", "sketchybar", "voltbar status --json | jq -r '\"\\(.chargePercent)% \\(.systemWatts)W\"'"),
+            ("Raycast", "raycast", "#!/bin/bash\n# @raycast.title VoltBar Status\nvoltbar status --json"),
+            ("Stream Deck", "streamdeck", "voltbar status --json | jq -r '.batteryWatts'")
+        ]
+        return VoltCard(cornerRadius: 14, padding: 12) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Copyable snippets powered by `voltbar status --json`:")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                ForEach(snippets, id: \.1) { title, key, code in
+                    HStack {
+                        Text(title)
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Spacer()
+                        Button {
+                            Haptics.alignment()
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(code, forType: .string)
+                            uiState.copiedIntegrationSnippet = key
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                if uiState.copiedIntegrationSnippet == key {
+                                    uiState.copiedIntegrationSnippet = nil
+                                }
+                            }
+                        } label: {
+                            let copied = uiState.copiedIntegrationSnippet == key
+                            Text(copied ? "Copied" : "Copy Snippet")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(copied ? Color.green : Color.primary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(Color.primary.opacity(0.08), in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
     private var webhooksCard: some View {
         VoltCard(cornerRadius: 14, padding: 12) {
             VStack(alignment: .leading, spacing: 9) {
@@ -1282,8 +1864,8 @@ struct SettingsTab: View {
     }
 
     private var updateCheckRow: some View {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.0"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "12"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.1.0"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "14"
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {

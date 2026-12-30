@@ -48,6 +48,7 @@ struct HistoryTab: View {
     @EnvironmentObject private var history: HistoryStore
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var sleepTracker: SleepDrainTracker
+    @EnvironmentObject private var chargingJournal: ChargingJournalStore
     @EnvironmentObject private var sessionApps: SessionAppTracker
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var uiState: UIState
@@ -250,6 +251,15 @@ struct HistoryTab: View {
 
             if sourceSplit.totalSeconds >= 60 {
                 sourceSplitBar(sourceSplit)
+            }
+
+            if let lastSleep = sleepTracker.lastSession {
+                lastSleepReportCard(lastSleep)
+            }
+
+            if !chargingJournal.entries.isEmpty {
+                recentChargesCard
+                energyCostCard
             }
 
             VoltCard(cornerRadius: 13, padding: 11) {
@@ -580,7 +590,7 @@ struct HistoryTab: View {
         if let nearest = samples.min(by: { abs($0.timestamp.timeIntervalSince(targetDate)) < abs($1.timestamp.timeIntervalSince(targetDate)) }) {
             if uiState.lastHapticSampleID != nearest.id {
                 uiState.lastHapticSampleID = nearest.id
-                Haptics.alignment()
+                Haptics.throttledAlignment()
             }
             uiState.scrubbedSampleID = nearest.id
         }
@@ -824,6 +834,121 @@ struct HistoryTab: View {
                         Text("AC \(PowerSourceSplit.format(split.acSeconds))")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+    }
+
+    private func lastSleepReportCard(_ session: SleepSession) -> some View {
+        VoltCard(cornerRadius: 13, padding: 11) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Label("Last Sleep Report", systemImage: "bed.double.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.indigo)
+                    Spacer()
+                    Text("−\(session.percentLost)% · \(String(format: "%.1f%%/hr", session.drainRatePerHour))")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(session.drainRatePerHour >= settings.sleepDrainAlertPercentPerHour ? .orange : .primary)
+                        .monospacedDigit()
+                }
+                let wakePart = (session.wakeReasons?.first).map { " · Wake: \($0)" } ?? ""
+                Text("\(session.formattedDuration) · −\(session.mAhLost.formatted()) mAh\(wakePart)")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var recentChargesCard: some View {
+        VoltCard(cornerRadius: 13, padding: 11) {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    Haptics.alignment()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        uiState.recentChargesExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: uiState.recentChargesExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12)
+                        Text("Recent Charges")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Spacer()
+                        Text("\(chargingJournal.entries.count)")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if uiState.recentChargesExpanded {
+                    VStack(spacing: 5) {
+                        ForEach(chargingJournal.entries.prefix(6)) { entry in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("\(entry.startPercent)% → \(entry.endPercent)% · \(entry.formattedDuration)")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .monospacedDigit()
+                                    let adp = entry.adapterWatts.map { "\($0)W · " } ?? ""
+                                    Text(String(format: "%@%.1f Wh · avg %.0fW · peak %.0fW", adp, entry.whAdded, entry.avgWatts, entry.peakWatts))
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(.tertiary)
+                                        .monospacedDigit()
+                                }
+                                Spacer()
+                                Text(entry.endTime.formatted(.dateTime.month(.abbreviated).day()))
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.leading, 16)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var energyCostCard: some View {
+        let sum = chargingJournal.costSummary
+        let cost30 = sum.cost(for: sum.last30DaysKWh, ratePerKWh: settings.energyRatePerKWh)
+        let costAll = sum.cost(for: sum.allTimeKWh, ratePerKWh: settings.energyRatePerKWh)
+        let cur = settings.energyCurrency
+        return VoltCard(cornerRadius: 13, padding: 11) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("Estimated Electricity", systemImage: "bolt.circle")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    Text("~88% eff.")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                }
+                HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Last 30 Days")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                        Text(String(format: "%.2f kWh · %@%.2f", sum.last30DaysKWh, cur, cost30))
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text("All Logged")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                        Text(String(format: "%.2f kWh · %@%.2f", sum.allTimeKWh, cur, costAll))
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                     }
                 }

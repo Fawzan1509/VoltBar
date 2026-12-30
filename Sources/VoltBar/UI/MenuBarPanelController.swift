@@ -21,7 +21,14 @@ final class MenuBarPanelController: NSObject {
     private let adapterProfiles: AdapterProfileStore
     private let webhooks: WebhookManager
     private let hardwareContext: HardwareContextMonitor
+    private let sleepBlockers: SleepBlockerInspector
+    private let chargingJournal: ChargingJournalStore
+    private let peripheralHistory: PeripheralHistoryStore
+    private let automationEngine: AutomationEngine
+    private let burnRateOverlay: BurnRateOverlayController
+    private let pinnedActivityPill: PinnedActivityPillController
     private let nvmeReader: NVMeSMARTReader
+    private var tripOverBudgetSince: Date? = nil
     private let stressTester: ChargerStressTester
     private let sessionApps: SessionAppTracker
     private let localSync: LocalSyncManager
@@ -52,6 +59,12 @@ final class MenuBarPanelController: NSObject {
         adapterProfiles: AdapterProfileStore,
         webhooks: WebhookManager,
         hardwareContext: HardwareContextMonitor,
+        sleepBlockers: SleepBlockerInspector,
+        chargingJournal: ChargingJournalStore,
+        peripheralHistory: PeripheralHistoryStore,
+        automationEngine: AutomationEngine,
+        burnRateOverlay: BurnRateOverlayController,
+        pinnedActivityPill: PinnedActivityPillController,
         nvmeReader: NVMeSMARTReader,
         stressTester: ChargerStressTester,
         sessionApps: SessionAppTracker,
@@ -73,6 +86,12 @@ final class MenuBarPanelController: NSObject {
         self.adapterProfiles = adapterProfiles
         self.webhooks = webhooks
         self.hardwareContext = hardwareContext
+        self.sleepBlockers = sleepBlockers
+        self.chargingJournal = chargingJournal
+        self.peripheralHistory = peripheralHistory
+        self.automationEngine = automationEngine
+        self.burnRateOverlay = burnRateOverlay
+        self.pinnedActivityPill = pinnedActivityPill
         self.nvmeReader = nvmeReader
         self.stressTester = stressTester
         self.sessionApps = sessionApps
@@ -138,6 +157,10 @@ final class MenuBarPanelController: NSObject {
         .environmentObject(adapterProfiles)
         .environmentObject(webhooks)
         .environmentObject(hardwareContext)
+        .environmentObject(sleepBlockers)
+        .environmentObject(chargingJournal)
+        .environmentObject(peripheralHistory)
+        .environmentObject(automationEngine)
         .environmentObject(nvmeReader)
         .environmentObject(stressTester)
         .environmentObject(sessionApps)
@@ -253,20 +276,59 @@ final class MenuBarPanelController: NSObject {
             settings.$menuBarBottomMetric.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarCustomFormat.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarDecimalPrecision.map { _ in () }.eraseToAnyPublisher(),
-            settings.$menuBarHideTimeOnAC.map { _ in () }.eraseToAnyPublisher()
+            settings.$menuBarHideTimeOnAC.map { _ in () }.eraseToAnyPublisher(),
+            settings.$prismBoltSemanticColor.map { _ in () }.eraseToAnyPublisher(),
+            settings.$criticalAlertThreshold.map { _ in () }.eraseToAnyPublisher(),
+            settings.$zenMenuBarEnabled.map { _ in () }.eraseToAnyPublisher(),
+            settings.$zenLowPercent.map { _ in () }.eraseToAnyPublisher(),
+            settings.$zenHighPercent.map { _ in () }.eraseToAnyPublisher(),
+            settings.$zenWattThreshold.map { _ in () }.eraseToAnyPublisher(),
+            settings.$tripBudgetTargetEnd.map { _ in () }.eraseToAnyPublisher(),
+            settings.$tripBudgetReservePercent.map { _ in () }.eraseToAnyPublisher(),
+            settings.$burnRateOverlayVisible.map { _ in () }.eraseToAnyPublisher(),
+            settings.$pinnedActivityPillEnabled.map { _ in () }.eraseToAnyPublisher()
         )
         .receive(on: RunLoop.main)
         .sink { [weak self] in
             guard let self else { return }
-            self.updateStatusItem(with: self.monitor.snapshot)
+            let snap = self.monitor.snapshot
+            self.updateStatusItem(with: snap)
+            self.burnRateOverlay.update(snapshot: snap, settings: self.settings)
+            self.pinnedActivityPill.update(snapshot: snap, keepAwake: self.keepAwake, stressTester: self.stressTester)
         }
         .store(in: &cancellables)
     }
 
+    private func isTripOverBudgetSustained(for snap: BatterySnapshot) -> Bool {
+        if let tb = settings.tripBudgetStatus(snapshot: snap), tb.isOverBudget {
+            if let since = tripOverBudgetSince {
+                return snap.timestamp.timeIntervalSince(since) >= 20.0
+            }
+            tripOverBudgetSince = snap.timestamp
+            return false
+        }
+        tripOverBudgetSince = nil
+        return false
+    }
+
     private func effectiveMenuBarMode(for snap: BatterySnapshot) -> MenuBarDisplayMode {
+        let watts = snap.smcSystemPowerW ?? abs(snap.batteryPowerW)
+        let isHot = (snap.effectiveTemperatureC ?? 0) >= (settings.heatThresholdC - 3.0)
+
+        if settings.zenMenuBarEnabled {
+            let tripActive = settings.tripBudgetStatus(snapshot: snap) != nil
+            let awakeActive = keepAwake.mode != .off
+            let inComfortRange = !snap.hasBattery || (snap.percent >= settings.zenLowPercent && snap.percent <= settings.zenHighPercent)
+            let calmWatts = watts < settings.zenWattThreshold
+            let isZenCalm = !snap.isCharging && !snap.isPowerDeficit && !isHot && inComfortRange && calmWatts && !tripActive && !awakeActive
+            if isZenCalm {
+                return .icon
+            }
+            return settings.menuBarMode
+        }
+
         guard settings.menuBarAutoExpand else { return settings.menuBarMode }
-        let isCool = (snap.effectiveTemperatureC ?? 0) < (settings.heatThresholdC - 3.0)
-        let isCalm = snap.isPluggedIn && !snap.isPowerDeficit && isCool && (!snap.hasBattery || snap.percent > settings.lowBatteryThreshold)
+        let isCalm = snap.isPluggedIn && !snap.isPowerDeficit && !isHot && (!snap.hasBattery || snap.percent > settings.lowBatteryThreshold)
         return isCalm ? .icon : settings.menuBarMode
     }
 
@@ -286,16 +348,23 @@ final class MenuBarPanelController: NSObject {
             return
         }
 
+        let isDarkMenuBar = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let tripOverBudget = isTripOverBudgetSustained(for: snap)
         let icon = MenuBarIconRenderer.render(
             style: settings.menuBarIconStyle,
             snapshot: snap,
             menuBarMode: mode,
             sparklineWatts: settings.menuBarIconStyle == .sparkline
                 ? history.recentSparklineWatts(currentW: snap.smcSystemPowerW ?? abs(snap.batteryPowerW))
-                : []
+                : [],
+            prismSemanticColor: settings.prismBoltSemanticColor,
+            criticalThreshold: settings.criticalAlertThreshold,
+            isDarkMenuBar: isDarkMenuBar,
+            tripOverBudget: tripOverBudget
         )
         let watts = snap.smcSystemPowerW ?? abs(snap.batteryPowerW)
         let gap = "\u{2009}" // subtle ~4 pt optical gap beside the 18 pt template icon
+        button.contentTintColor = tripOverBudget ? NSColor.systemOrange : nil
 
         switch mode {
         case .icon:
@@ -416,6 +485,25 @@ final class MenuBarPanelController: NSObject {
         pinItem.state = uiState.isPinned ? .on : .off
         menu.addItem(pinItem)
 
+        let burnItem = NSMenuItem(title: "Floating Burn-Rate Pill", action: #selector(toggleBurnRateOverlayFromMenu), keyEquivalent: "b")
+        burnItem.target = self
+        burnItem.state = settings.burnRateOverlayVisible ? .on : .off
+        menu.addItem(burnItem)
+
+        if settings.localSyncEnabled && !localSync.nearbyMacs.isEmpty {
+            menu.addItem(.separator())
+            let macHdr = NSMenuItem(title: "Nearby Macs", action: nil, keyEquivalent: "")
+            macHdr.isEnabled = false
+            menu.addItem(macHdr)
+            for mac in localSync.nearbyMacs.prefix(4) {
+                let st = mac.isCharging ? "Charging" : (mac.isOnHold ? "On Hold" : (mac.isPluggedIn ? "AC" : "Battery"))
+                let txt = mac.modelClass == "Desktop" ? "\(mac.name) · AC" : "\(mac.name) · \(mac.percent)% (\(st))"
+                let mi = NSMenuItem(title: txt, action: #selector(openDevicesTabFromMenu), keyEquivalent: "")
+                mi.target = self
+                menu.addItem(mi)
+            }
+        }
+
         let copyItem = NSMenuItem(title: "Copy One-Line Status", action: #selector(copyOneLineStatus), keyEquivalent: "")
         copyItem.target = self
         menu.addItem(copyItem)
@@ -458,6 +546,16 @@ final class MenuBarPanelController: NSObject {
 
     @objc private func pinPopoverFromMenu() {
         togglePin()
+    }
+
+    @objc private func toggleBurnRateOverlayFromMenu() {
+        burnRateOverlay.toggle()
+        burnRateOverlay.update(snapshot: monitor.snapshot, settings: settings)
+    }
+
+    @objc private func openDevicesTabFromMenu() {
+        settings.selectedTab = .devices
+        openPanel()
     }
 
     @objc private func copyOneLineStatus() {
@@ -522,7 +620,7 @@ final class MenuBarPanelController: NSObject {
 
     func togglePin() {
         uiState.isPinned.toggle()
-        Haptics.alignment()
+        Haptics.levelChange()
         if uiState.isPinned {
             panel.level = .floating
             panel.isMovableByWindowBackground = true
@@ -564,6 +662,7 @@ final class MenuBarPanelController: NSObject {
         }
         if settings.selectedTab == .power {
             hardwareContext.refresh()
+            sleepBlockers.refresh()
             processEnergy.start()
             if settings.showSsdHealth {
                 nvmeReader.refreshIfNeeded(force: false)
@@ -630,6 +729,10 @@ final class MenuBarPanelController: NSObject {
                 case "5": self.settings.selectedTab = .settings; return nil
                 case "r": self.onRefresh(); return nil
                 case "p": self.togglePin(); return nil
+                case "b":
+                    self.burnRateOverlay.toggle()
+                    self.burnRateOverlay.update(snapshot: self.monitor.snapshot, settings: self.settings)
+                    return nil
                 case "f":
                     if self.settings.selectedTab == .settings {
                         NSApp.activate(ignoringOtherApps: false)

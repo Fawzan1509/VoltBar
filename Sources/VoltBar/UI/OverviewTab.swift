@@ -765,7 +765,7 @@ struct OverviewTab: View {
                             let hovered = uiState.hoveredControl == key
                             Button {
                                 guard keepAwake.mode != m else { return }
-                                Haptics.alignment()
+                                Haptics.levelChange()
                                 if let anim = chipAnimation {
                                     withAnimation(anim) { keepAwake.setMode(m) }
                                 } else {

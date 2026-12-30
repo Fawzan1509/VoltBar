@@ -6,10 +6,18 @@ import IOKit.graphics
 struct USBPowerDevice: Identifiable, Equatable {
     var id: String
     var name: String
+    var vendor: String?
     var currentmA: Int
+    var extraCurrentInWakeMA: Int?
+    var devicePowerState: Int?
 
     var estimatedWattsAt5V: Double {
         (Double(currentmA) * 5.0) / 1000.0
+    }
+
+    var currentLabel: String {
+        if currentmA > 0 { return "\(currentmA) mA" }
+        return "Bus-Powered"
     }
 }
 
@@ -79,19 +87,34 @@ final class HardwareContextMonitor: ObservableObject {
                     continue
                 }
 
+                let vendorRaw = (dict["kUSBVendorString"] as? String)
+                    ?? (dict["USB Vendor Name"] as? String)
+                    ?? ""
+                let vendor = vendorRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+
                 let mA = (dict["PortCurrent"] as? NSNumber)?.intValue
                     ?? (dict["kUSBDeviceCurrent"] as? NSNumber)?.intValue
                     ?? (dict["DeviceCurrent"] as? NSNumber)?.intValue
+                    ?? (dict["CurrentAvailable"] as? NSNumber)?.intValue
                     ?? (dict["BusPowerAvailable"] as? NSNumber)?.intValue
                     ?? 0
                 let clampedMA = max(0, min(5000, mA))
+                let wakeMA = (dict["ExtraCurrentInWake"] as? NSNumber)?.intValue
+                let pwrState = (dict["DevicePowerState"] as? NSNumber)?.intValue
 
                 let locID = (dict["locationID"] as? NSNumber)?.int64Value ?? 0
                 let key = "\(trimmed)|\(locID)"
                 guard !seen.contains(key) else { continue }
                 seen.insert(key)
 
-                found.append(USBPowerDevice(id: key, name: trimmed, currentmA: clampedMA))
+                found.append(USBPowerDevice(
+                    id: key,
+                    name: trimmed,
+                    vendor: vendor.isEmpty ? nil : vendor,
+                    currentmA: clampedMA,
+                    extraCurrentInWakeMA: wakeMA,
+                    devicePowerState: pwrState
+                ))
             }
             if !found.isEmpty { break }
         }

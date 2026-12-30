@@ -16,6 +16,12 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
     private var adapterProfiles: AdapterProfileStore!
     private var webhooks: WebhookManager!
     private var hardwareContext: HardwareContextMonitor!
+    private var sleepBlockers: SleepBlockerInspector!
+    private var chargingJournal: ChargingJournalStore!
+    private var peripheralHistory: PeripheralHistoryStore!
+    private var automationEngine: AutomationEngine!
+    private var burnRateOverlay: BurnRateOverlayController!
+    private var pinnedActivityPill: PinnedActivityPillController!
     private var nvmeReader: NVMeSMARTReader!
     private var stressTester: ChargerStressTester!
     private var sessionApps: SessionAppTracker!
@@ -75,6 +81,9 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         adapterProfiles = AdapterProfileStore()
         webhooks = WebhookManager()
         hardwareContext = HardwareContextMonitor()
+        sleepBlockers = SleepBlockerInspector()
+        chargingJournal = ChargingJournalStore()
+        peripheralHistory = PeripheralHistoryStore()
         nvmeReader = NVMeSMARTReader()
         stressTester = ChargerStressTester()
         sessionApps = SessionAppTracker()
@@ -95,6 +104,49 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         peripherals.setUSBCheckEnabled(settings.usbIosDeviceCheckEnabled)
         processEnergy = ProcessEnergyMonitor()
         keepAwake = KeepAwakeManager()
+        automationEngine = AutomationEngine(settings: settings, keepAwake: keepAwake, notchHUD: notchHUD)
+        burnRateOverlay = BurnRateOverlayController(settings: settings) { [weak self] in
+            self?.settings.selectedTab = .power
+            self?.panelController?.openPanel()
+        }
+        pinnedActivityPill = PinnedActivityPillController(
+            settings: settings,
+            onOpenPower: { [weak self] in
+                self?.settings.selectedTab = .power
+                self?.panelController?.openPanel()
+            },
+            onStop: { [weak self] in
+                guard let self else { return }
+                if self.stressTester.isRunning {
+                    self.stressTester.stop(savePartial: true)
+                } else if self.keepAwake.mode != .off {
+                    self.keepAwake.setMode(.off)
+                } else {
+                    self.settings.pinnedActivityPillEnabled = false
+                }
+                self.pinnedActivityPill.hide()
+            }
+        )
+
+        localSync.onNearbyMacsChanged = { [weak self] macs in
+            guard let self else { return }
+            self.alerts.evaluateNearbyMacs(macs, settings: self.settings)
+            if let monitor = self.monitor {
+                self.writeWidgetSnapshot(from: monitor.snapshot, forceReload: false)
+            }
+        }
+
+        peripherals.$devices
+            .receive(on: RunLoop.main)
+            .sink { [weak self] devs in
+                guard let self else { return }
+                self.peripheralHistory.record(devices: devs) { dev, days in
+                    if self.settings.peripheralLowDaysAlertEnabled {
+                        self.alerts.notifyPeripheralLowDays(device: dev, days: days)
+                    }
+                }
+            }
+            .store(in: &cancellables)
 
         settings.$usbIosDeviceCheckEnabled
             .sink { [weak self] enabled in
@@ -136,6 +188,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
                         duration: 2.5
                     ))
                 }
+                self.pinnedActivityPill.update(snapshot: monitor.snapshot, keepAwake: self.keepAwake, stressTester: self.stressTester)
             }
             .store(in: &cancellables)
 
@@ -170,12 +223,23 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             self.plugHUD.observe(snapshot: snap)
             self.localSync.updateBroadcast(snapshot: snap)
             self.alerts.evaluate(snapshot: snap, settings: self.settings, history: self.history)
+            self.automationEngine.evaluate(snapshot: snap)
+            self.burnRateOverlay.update(snapshot: snap, settings: self.settings)
+            self.pinnedActivityPill.update(snapshot: snap, keepAwake: self.keepAwake, stressTester: self.stressTester)
             if self.settings.peripheralLowBatteryAlertEnabled {
                 let passive = self.peripherals.readPassiveHIDDevices()
                 self.alerts.evaluatePeripherals(passive, settings: self.settings)
+                self.peripheralHistory.record(devices: passive) { dev, days in
+                    if self.settings.peripheralLowDaysAlertEnabled {
+                        self.alerts.notifyPeripheralLowDays(device: dev, days: days)
+                    }
+                }
             }
             self.keepAwake.evaluateBatterySafety(snapshot: snap, settings: self.settings, alerts: self.alerts)
             self.writeWidgetSnapshot(from: snap, forceReload: false)
+        }
+        monitor.onChargeSessionCompleted = { [weak self] entry in
+            self?.chargingJournal.record(entry)
         }
 
         // Bind lightweight bridge for AppIntents / Shortcuts
@@ -201,6 +265,12 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             adapterProfiles: adapterProfiles,
             webhooks: webhooks,
             hardwareContext: hardwareContext,
+            sleepBlockers: sleepBlockers,
+            chargingJournal: chargingJournal,
+            peripheralHistory: peripheralHistory,
+            automationEngine: automationEngine,
+            burnRateOverlay: burnRateOverlay,
+            pinnedActivityPill: pinnedActivityPill,
             nvmeReader: nvmeReader,
             stressTester: stressTester,
             sessionApps: sessionApps,
@@ -213,6 +283,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
                 self?.monitor.refresh()
                 if self?.settings.selectedTab == .power {
                     self?.hardwareContext.refresh()
+                    self?.sleepBlockers.refresh()
                     if self?.settings.showSsdHealth == true {
                         self?.nvmeReader.refreshIfNeeded(force: true)
                     }
@@ -288,6 +359,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         }
 
         let isAwake = keepAwake.mode != .off
+        let firstMac = settings.localSyncEnabled ? localSync.nearbyMacs.first(where: { $0.modelClass != "Desktop" }) : nil
         let widgetSnap = WidgetSnapshot(
             updatedAt: snap.timestamp,
             hasBattery: snap.hasBattery,
@@ -302,16 +374,19 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             systemPowerW: snap.smcSystemPowerW,
             timeRemainingMinutes: snap.effectiveTimeEstimateMinutes(mode: settings.timeEstimateMode),
             keepAwakeActive: isAwake,
-            peripherals: topPeripherals
+            peripherals: topPeripherals,
+            nearbyMacName: firstMac?.name,
+            nearbyMacPercent: firstMac?.percent,
+            nearbyMacCharging: firstMac?.isCharging
         )
         WidgetSnapshotStore.write(widgetSnap)
 
-        let reloadKey = "\(snap.percent)|\(snap.isPluggedIn)|\(snap.isCharging && snap.batteryPowerW > 0.15)|\(snap.isOnHold)|\(isAwake)"
+        let reloadKey = "\(snap.percent)|\(snap.isPluggedIn)|\(snap.isCharging && snap.batteryPowerW > 0.15)|\(snap.isOnHold)|\(isAwake)|\(firstMac?.percent ?? -1)"
         if forceReload || reloadKey != lastWidgetReloadKey {
             lastWidgetReloadKey = reloadKey
             WidgetCenter.shared.reloadTimelines(ofKind: "VoltBarDesktopWidget")
             if #available(macOS 26.0, *) {
-                ControlCenter.shared.reloadControls(ofKind: "local.voltbar.control.keepawake")
+                ControlCenter.shared.reloadAllControls()
             }
         }
     }

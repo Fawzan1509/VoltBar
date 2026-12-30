@@ -1,6 +1,6 @@
-# VoltBar — Features & Settings Guide (v2.0.0)
+# VoltBar — Features & Settings Guide (v2.1.0)
 
-**VoltBar** (`v2.0.0`, bundle ID `local.voltbar.app`) is a native macOS menu bar battery, power, and peripheral monitoring utility built with Swift, SwiftUI, AppKit, Charts, IOKit, CoreBluetooth, IOBluetooth, Network, Sparkle 2, UserNotifications, ServiceManagement, AppIntents, WidgetKit, Carbon, and Darwin `libproc`.
+**VoltBar** (`v2.1.0`, build `14`, bundle ID `local.voltbar.app`) is a native macOS menu bar battery, power, and peripheral monitoring utility built with Swift, SwiftUI, AppKit, Charts, IOKit, CoreBluetooth, IOBluetooth, Network, Sparkle 2, UserNotifications, ServiceManagement, AppIntents, WidgetKit, Carbon, and Darwin `libproc`.
 
 - **Minimum OS:** macOS 14.0 (native Liquid Glass via `NSGlassEffectView` on macOS 26+, interactive glass on macOS 27+)
 - **Architecture:** `arm64` menu bar agent (`LSUIElement = true`) + shared `VoltBarCore` library + bundled `voltbar` CLI + `VoltBarWidgets` extension
@@ -11,7 +11,8 @@
 
 ## 1. Menu Bar, Right-Click Menu & Keyboard Shortcuts
 
-- **Status Bar Display:** Custom crisp `18 × 18 pt` Retina template vector icons (non-battery styles: `voltRing`, `voltBolt`, `powerGauge`, `sparkline`) with 8 display modes: `Icon`, `%`, `Icon + %`, `Watts`, `Time`, `Clock` (`→ 2:45 AM`), `Temp`, and `% + W`.
+- **Status Bar Display:** Custom crisp `18 × 18 pt` Retina template vector icons (`voltRing`, `voltBolt`, `powerGauge`, `sparkline`, and **`prismBolt`**) with 9 display modes: `Icon`, `%`, `Icon + %`, `Watts`, `Time`, `Clock` (`→ 2:45 AM`), `Temp`, `% + W`, and `Custom`.
+  - **`prismBolt` (Prism Bolt):** Faceted crystalline lightning bolt (6 star-convex triangular facets with stepped opacities and `0.55 pt` specular creases) with **Facet Level Fill** (bottom-to-top charge `%` fill + frosted upper wireframe), **Side Load Arc** (`1.25 pt` live wattage arc along lower-right contour: charging `0–100 W`, battery/on-hold total system `0–60 W`), and **State Spark Dot** (hidden on battery, solid emerald dot charging, hollow amber ring on hold, solid coral-red dot critical). Supports both **Semantic Color** (`vb.prismBoltSemanticColor`, default `true`) and **Monochrome Template** (`isTemplate = true`), cached by quantized `(percent, powerArcBucket, state, useColor, isDarkMenuBar)`.
   - **`sparkline`:** 6 rounded vertical bars (`1.75 pt` wide, `0.9 pt` spacing, centered in `15 × 15 pt`) representing the last 15 minutes of wattage magnitude normalized dynamically (with a `15 W` floor), plus a subtle dot above the newest bar when actively charging.
   - **Smart Auto-Expand (`vb.menuBarAutoExpand`):** Optional mode that stays minimal (**Icon only**) when plugged in, cool (`< heatThreshold − 3°C`), not in Power Deficit, and above the low-battery threshold; automatically expands to the user's configured detailed readout otherwise.
   - **`voltRing` (default):** Circular ring gauge (`14.5 pt` outer diameter, 28% opacity track, clockwise progress arc) with solid bolt (charging), fine outline bolt (on battery), or `!` glyph (`≤ 15%` low battery).
@@ -131,7 +132,8 @@
 | Adaptive Battery Tint | `vb.dynamicGlassTint` | `Bool` | `true` / `false` | `false` |
 | Theme / Appearance | `vb.appearanceMode` | `String` | `system`, `light`, `dark` | `system` |
 | Menu Bar Display | `vb.menuBarMode` | `String` | `icon`, `percent`, `iconAndPercent`, `watts`, `timeRemaining`, `clockTime`, `temperature`, `iconPercentWatts` | `iconAndPercent` |
-| Menu Bar Icon Style | `vb.menuBarIconStyle` | `String` | `voltRing`, `voltBolt`, `powerGauge` | `voltRing` |
+| Menu Bar Icon Style | `vb.menuBarIconStyle` | `String` | `voltRing`, `voltBolt`, `powerGauge`, `sparkline`, `prismBolt` | `voltRing` |
+| Prism Bolt Semantic Color | `vb.prismBoltSemanticColor` | `Bool` | `true` / `false` | `true` |
 | Time Estimate Mode | `vb.timeEstimateMode` | `String` | `smoothed`, `macosNative` | `smoothed` |
 | Wall-Clock Time Estimate | `vb.showClockTimeEstimate` | `Bool` | `true` / `false` | `true` |
 | Floating HUD Alerts | `vb.floatingHudAlertsEnabled` | `Bool` | `true` / `false` | `false` |
@@ -182,6 +184,31 @@
 | Critical Alert Threshold | `vb.criticalAlertThreshold` | `Int` | `3`, `4`, `5` | `5` |
 | Plug-In / Unplug Pill | `vb.plugHudEnabled` | `Bool` | `true` / `false` | `true` |
 | Custom Battery Milestones | `vb.customMilestones` | `Data` | JSON array (max 6) | `[]` |
+| Hybrid Drain Alert (AC) | `vb.hybridDrainAlertEnabled` | `Bool` | `true` / `false` | `true` |
+| Sleep Autopsy Min Hours | `vb.sleepAutopsyMinHours` | `Int` | `1`–`12` | `2` |
+| Sleep Drain Alert Rate | `vb.sleepDrainAlertPercentPerHour` | `Double` | `0.5`–`5.0` (%/hr) | `1.5` |
+| Smart Plug Enabled | `vb.smartPlugEnabled` | `Bool` | `true` / `false` | `false` |
+| Smart Plug High / Low | `vb.smartPlugHighPercent` / `vb.smartPlugLowPercent` | `Int` | `50–100` / `10–70` | `80` / `40` |
+| Smart Plug Action Type | `vb.smartPlugActionType` | `String` | `Webhook`, `Shortcut` | `Webhook` |
+| Smart Plug Targets | `vb.smartPlugOffTarget` / `vb.smartPlugOnTarget` | `String` | URL or Shortcut name | `""` |
+| Auto Keep Awake Apps | `vb.autoKeepAwakeBundleIDs` | `[String]` | App bundle IDs | `[]` |
+| Auto Keep Awake Mode | `vb.autoKeepAwakeMode` | `String` | `mac`, `display` | `mac` |
+| Auto Keep Awake Floor | `vb.autoKeepAwakeMinBattery` | `Int` | `5`–`50` (%) | `20` |
+| Charging Rules | `vb.automationRules` | `Data` | JSON array of rules | `[]` |
+| Zen Menu Bar Mode | `vb.zenMenuBarEnabled` | `Bool` | `true` / `false` | `false` |
+| Zen Comfort Range | `vb.zenLowPercent` / `vb.zenHighPercent` | `Int` | `10–60` / `60–100` | `30` / `80` |
+| Zen Watt Threshold | `vb.zenWattThreshold` | `Double` | `10`–`80` (W) | `25.0` |
+| Trip Budget Target End | `vb.tripBudgetTargetEnd` | `Double` | Unix epoch (`0` = off) | `0.0` |
+| Trip Budget Reserve Floor | `vb.tripBudgetReservePercent` | `Int` | `0`–`30` (%) | `10` |
+| Peripheral Low-Days Alert | `vb.peripheralLowDaysAlertEnabled` | `Bool` | `true` / `false` | `true` |
+| Electricity Currency | `vb.energyCurrency` | `String` | Currency symbol | Locale default |
+| Electricity Rate / kWh | `vb.energyRatePerKWh` | `Double` | `≥ 0` | `0.15` |
+| Pinned Micro-Activity Pill | `vb.pinnedActivityPillEnabled` | `Bool` | `true` / `false` | `false` |
+| Burn-Rate Mini Overlay | `vb.burnRateOverlayVisible` | `Bool` | `true` / `false` | `false` |
+| Burn-Rate Overlay Origin | `vb.burnRateOverlayOrigin` | `String` | `"x,y"` | `""` |
+| Nearby Mac Alerts | `vb.nearbyMacAlertsEnabled` | `Bool` | `true` / `false` | `true` |
+| Custom Sound Cues | `vb.soundCuesEnabled` | `Bool` | `true` / `false` | `false` |
+| Sound Cue Selections | `vb.soundCuePlugIn`, `vb.soundCueUnplugTarget`, `vb.soundCueCritical`, `vb.soundCueRuleTriggered` | `String` | `None`, `Glass`, `Tink`, `Pop`, `Hero`, `Submarine`, `Funk` | `Glass` / `Tink` / `Hero` / `Pop` |
 | Welcome Strip Completed | `vb.hasCompletedWelcome` | `Bool` | `true` / `false` | `false` |
 | Pending Sleep Snapshot | `vb.pendingSleepSnapshot` | `Data` | Internal JSON (cleared on wake) | *(none)* |
 | Last Charge Session | `vb.lastChargeSession` | `Data` | Internal JSON | *(none)* |
@@ -224,10 +251,11 @@ ln -sf "/Applications/VoltBar.app/Contents/MacOS/voltbar-cli" /usr/local/bin/vol
 ```
 
 Supported commands:
-- `voltbar status [--json]` — charge %, `plugged_in`, `charging`, `on_hold`, `power_w`, `system_w`, `temp_c`, `time_remaining_min`
+- `voltbar status [--json]` — camelCase JSON (`chargePercent`, `isPluggedIn`, `isCharging`, `isOnHold`, `batteryWatts`, `systemWatts`, `adapterWatts`, `temperatureC`, `timeRemainingMinutes`, `healthPercent`, `cycleCount`, `keepAwakeActive`, `tripBudgetWatts`, `timestamp`) plus legacy snake_case aliases
 - `voltbar health [--json]` — `macos_health`, `raw_health`, `cycles`, `design_mah`, `full_mah`, `battery_age`
 - `voltbar power [--json]` — adapter specs, negotiated USB-PD V/A/W, `thermal_state`, fan RPMs
 - `voltbar cells [--json]` — per-cell voltages (`mV`), `delta_mv`, balance status, and lifetime stats
+- `voltbar devices [--json]` — cached connected/pinned peripheral battery snapshot from `WidgetSnapshotStore`
 - `voltbar --help` / `voltbar --version`
 
 ---

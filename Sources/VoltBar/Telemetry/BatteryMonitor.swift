@@ -22,15 +22,21 @@ final class BatteryMonitor: ObservableObject {
     private var unpluggedSince: Date?
     private let ewmaAlpha: Double = 0.15
 
-    // Power deficit tracking
+    // Power deficit & hybrid drain tracking
     private var deficitSince: Date?
+    private var hybridDrainSince: Date?
+    var onChargeSessionCompleted: ((ChargingJournalEntry) -> Void)?
 
     // Active charge session tracking
     private var activeChargeStart: Date?
     private var activeChargeStartPct: Int = 0
+    private var activeChargeStartmAh: Int = 0
     private var activeChargeWattSum: Double = 0
+    private var activeChargePeakWatts: Double = 0
     private var activeChargeSamples: Int = 0
     private var activeChargePeakTempC: Double?
+    private var activeChargeAdapterName: String?
+    private var activeChargeAdapterWatts: Int?
     private let lastChargeKey = "vb.lastChargeSession"
 
     init(fastPollingForMenuBar: Bool = false, onUpdate: @escaping (BatterySnapshot) -> Void) {
@@ -145,6 +151,9 @@ final class BatteryMonitor: ObservableObject {
         s.smcSystemPowerW = r.smcSystemPowerW
         s.smcTemperatureC = r.smcTemperatureC
         s.fanRPMs = r.fanRPMs
+        s.fanCount = r.fanCount
+        s.fans = r.fans
+        s.thermalSensors = r.thermalSensors
         s.adapter = r.adapter.map {
             PowerAdapterInfo(
                 watts: $0.watts,
@@ -155,6 +164,7 @@ final class BatteryMonitor: ObservableObject {
                 modelID: $0.modelID
             )
         }
+        s.usbPDRails = r.usbPDRails
         s.powerTelemetry = r.powerTelemetry
         s.cellVoltages = r.cellVoltages
         s.lifetimeStats = r.lifetimeStats
@@ -224,6 +234,19 @@ final class BatteryMonitor: ObservableObject {
             deficitSince = nil
             snap.isPowerDeficit = false
         }
+
+        // Hybrid drain (Drain-on-AC): >= 2.0 W negative while plugged in & NOT On Hold for >= 45s
+        if snap.hasBattery && snap.isPluggedIn && !snap.isOnHold && snap.batteryPowerW <= -2.0 {
+            if let since = hybridDrainSince {
+                snap.isHybridDrain = snap.timestamp.timeIntervalSince(since) >= 45.0
+            } else {
+                hybridDrainSince = snap.timestamp
+                snap.isHybridDrain = false
+            }
+        } else {
+            hybridDrainSince = nil
+            snap.isHybridDrain = false
+        }
     }
 
     private func updateChargeSession(for snap: BatterySnapshot) {
@@ -232,11 +255,16 @@ final class BatteryMonitor: ObservableObject {
             if activeChargeStart == nil {
                 activeChargeStart = snap.timestamp
                 activeChargeStartPct = snap.percent
+                activeChargeStartmAh = snap.currentChargemAh
                 activeChargeWattSum = 0
+                activeChargePeakWatts = 0
                 activeChargeSamples = 0
                 activeChargePeakTempC = nil
+                activeChargeAdapterName = snap.adapter?.name
+                activeChargeAdapterWatts = snap.adapter?.watts
             }
             activeChargeWattSum += snap.batteryPowerW
+            activeChargePeakWatts = max(activeChargePeakWatts, snap.batteryPowerW)
             activeChargeSamples += 1
             if let t = snap.effectiveTemperatureC {
                 activeChargePeakTempC = max(activeChargePeakTempC ?? t, t)
@@ -244,23 +272,46 @@ final class BatteryMonitor: ObservableObject {
         } else if let start = activeChargeStart {
             let duration = snap.timestamp.timeIntervalSince(start)
             if duration >= 60.0 && activeChargeSamples > 0 && snap.percent > activeChargeStartPct {
+                let avgW = activeChargeWattSum / Double(activeChargeSamples)
                 let session = ChargeSession(
                     startTime: start,
                     endTime: snap.timestamp,
                     startPercent: activeChargeStartPct,
                     endPercent: snap.percent,
-                    averageWatts: activeChargeWattSum / Double(activeChargeSamples),
+                    averageWatts: avgW,
                     peakTempC: activeChargePeakTempC
                 )
                 lastChargeSession = session
                 if let data = try? JSONEncoder().encode(session) {
                     UserDefaults.standard.set(data, forKey: lastChargeKey)
                 }
+
+                if duration >= 120.0 {
+                    let whAddedByDelta = Double(max(0, snap.currentChargemAh - activeChargeStartmAh)) * snap.effectiveVoltageV / 1000.0
+                    let whFallback = avgW * (duration / 3600.0)
+                    let journalEntry = ChargingJournalEntry(
+                        startTime: start,
+                        endTime: snap.timestamp,
+                        startPercent: activeChargeStartPct,
+                        endPercent: snap.percent,
+                        whAdded: whAddedByDelta > 0.2 ? whAddedByDelta : whFallback,
+                        peakWatts: activeChargePeakWatts,
+                        avgWatts: avgW,
+                        peakTempC: activeChargePeakTempC,
+                        adapterName: activeChargeAdapterName,
+                        adapterWatts: activeChargeAdapterWatts
+                    )
+                    onChargeSessionCompleted?(journalEntry)
+                }
             }
             activeChargeStart = nil
+            activeChargeStartmAh = 0
             activeChargeWattSum = 0
+            activeChargePeakWatts = 0
             activeChargeSamples = 0
             activeChargePeakTempC = nil
+            activeChargeAdapterName = nil
+            activeChargeAdapterWatts = nil
         }
     }
 

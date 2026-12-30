@@ -5,6 +5,7 @@ import Network
 /// Zero cloud, zero periodic chatter, and `NWBrowser` runs strictly while the Devices tab is open.
 final class LocalSyncManager: ObservableObject {
     @Published private(set) var nearbyMacs: [NearbyMac] = []
+    var onNearbyMacsChanged: (([NearbyMac]) -> Void)?
 
     private let serviceType = "_voltbar._tcp"
     private let localID: String
@@ -147,5 +148,6 @@ final class LocalSyncManager: ObservableObject {
             ))
         }
         nearbyMacs = found.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        onNearbyMacsChanged?(nearbyMacs)
     }
 }

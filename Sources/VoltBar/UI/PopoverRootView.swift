@@ -8,6 +8,7 @@ struct PopoverRootView: View {
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var peripherals: PeripheralMonitor
     @EnvironmentObject private var hardwareContext: HardwareContextMonitor
+    @EnvironmentObject private var sleepBlockers: SleepBlockerInspector
     @EnvironmentObject private var nvmeReader: NVMeSMARTReader
     @EnvironmentObject private var processEnergy: ProcessEnergyMonitor
     @EnvironmentObject private var localSync: LocalSyncManager
@@ -97,6 +98,7 @@ struct PopoverRootView: View {
             }
             if newTab == .power {
                 hardwareContext.refresh()
+                sleepBlockers.refresh()
                 if settings.showSsdHealth {
                     nvmeReader.refreshIfNeeded(force: false)
                 }

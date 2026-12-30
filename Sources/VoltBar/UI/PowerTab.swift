@@ -9,6 +9,7 @@ struct PowerTab: View {
     @EnvironmentObject private var healthLog: HealthLogStore
     @EnvironmentObject private var adapterProfiles: AdapterProfileStore
     @EnvironmentObject private var hardwareContext: HardwareContextMonitor
+    @EnvironmentObject private var sleepBlockers: SleepBlockerInspector
     @EnvironmentObject private var nvmeReader: NVMeSMARTReader
     @EnvironmentObject private var stressTester: ChargerStressTester
     @EnvironmentObject private var processEnergy: ProcessEnergyMonitor
@@ -23,9 +24,35 @@ struct PowerTab: View {
             HStack {
                 SectionLabel(text: "Power Flow")
                 Spacer()
-                Button {
-                    copyBatteryReport()
-                } label: {
+                HStack(spacing: 5) {
+                    Button {
+                        Haptics.levelChange()
+                        settings.burnRateOverlayVisible.toggle()
+                    } label: {
+                        let hovered = uiState.hoveredControl == "pwr.pill"
+                        let active = settings.burnRateOverlayVisible
+                        HStack(spacing: 3) {
+                            Image(systemName: active ? "pip.fill" : "pip")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("Pill")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(active ? Color.accentColor : (hovered ? Color.primary : Color.secondary))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(
+                            active ? VoltPalette.selectedChipFill(colorScheme: colorScheme) : (colorScheme == .dark ? Color.white.opacity(hovered ? 0.14 : 0.07) : Color.black.opacity(hovered ? 0.10 : 0.05)),
+                            in: Capsule()
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { uiState.hoveredControl = $0 ? "pwr.pill" : (uiState.hoveredControl == "pwr.pill" ? nil : uiState.hoveredControl) }
+                    .help("Toggle floating burn-rate mini pill (⌘B)")
+
+                    Button {
+                        copyBatteryReport()
+                    } label: {
                     let hovered = uiState.hoveredControl == "pwr.copy"
                     HStack(spacing: 4) {
                         Image(systemName: uiState.reportCopied ? "checkmark" : "doc.on.doc")
@@ -46,9 +73,29 @@ struct PowerTab: View {
                 .onHover { uiState.hoveredControl = $0 ? "pwr.copy" : (uiState.hoveredControl == "pwr.copy" ? nil : uiState.hoveredControl) }
                 .help("Copy formatted Markdown battery report")
                 .accessibilityLabel("Copy Battery Report")
+                }
             }
 
             powerFlowCard
+
+            if snap.isHybridDrain {
+                VoltCard(cornerRadius: 12, padding: 9) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "bolt.trianglebadge.exclamationmark.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                        Text(String(format: "Draining on AC (−%.1fW) · Charger cannot keep up", abs(snap.batteryPowerW)))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .monospacedDigit()
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+
+            if !snap.isPluggedIn && snap.hasBattery {
+                tripBudgetCard
+            }
 
             if contextStripText != nil {
                 drainContextStrip
@@ -57,6 +104,8 @@ struct PowerTab: View {
             if !hardwareContext.usbDevices.isEmpty {
                 usbPowerCard
             }
+
+            preventingSleepCard
 
             if let chargeSession = monitor.lastChargeSession {
                 HStack(spacing: 6) {
@@ -125,11 +174,21 @@ struct PowerTab: View {
                             .padding(.vertical, 2.5)
                             .background(tColor.opacity(0.15), in: Capsule())
                     }
-                    if !snap.fanRPMs.isEmpty {
+                    if !snap.fans.isEmpty {
+                        ForEach(snap.fans) { fan in
+                            Divider().opacity(0.4)
+                            let pctPart = fan.speedPercent.map { " (\($0)%)" } ?? ""
+                            statRow(snap.fans.count == 1 ? "Fan Speed" : "Fan \(fan.index + 1)", "\(fan.rpm.formatted()) RPM\(pctPart)")
+                        }
+                    } else if !snap.fanRPMs.isEmpty {
                         ForEach(Array(snap.fanRPMs.enumerated()), id: \.offset) { idx, rpm in
                             Divider().opacity(0.4)
                             statRow(snap.fanRPMs.count == 1 ? "Fan Speed" : "Fan \(idx + 1)", "\(rpm.formatted()) RPM")
                         }
+                    }
+                    if !snap.thermalSensors.isEmpty {
+                        Divider().opacity(0.4)
+                        thermalSensorsSection
                     }
                     Divider().opacity(0.4)
                     statRow("SMC Telemetry", snap.smcAvailable ? "Active (read-only)" : "Fallback (IORegistry)")
@@ -154,13 +213,44 @@ struct PowerTab: View {
                             Divider().opacity(0.4)
                             statRow("Input", String(format: "%.1fV × %.2fA (%.1fW)", vIn, aIn, wIn))
                         }
-                        if snap.isCableBottlenecked {
+                        if !snap.usbPDRails.isEmpty {
+                            Divider().opacity(0.4)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("USB-PD Profiles (PDOs)")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 5)], alignment: .leading, spacing: 5) {
+                                    ForEach(snap.usbPDRails) { rail in
+                                        Text(rail.label)
+                                            .font(.system(size: 9.5, weight: rail.isActive ? .bold : .medium, design: .rounded))
+                                            .monospacedDigit()
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
+                                            .foregroundStyle(rail.isActive ? Color.green : Color.secondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 3)
+                                            .frame(maxWidth: .infinity)
+                                            .background(
+                                                rail.isActive ? Color.green.opacity(0.16) : Color.primary.opacity(0.05),
+                                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            )
+                                            .overlay {
+                                                if rail.isActive {
+                                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                        .strokeBorder(Color.green.opacity(0.45), lineWidth: 0.75)
+                                                }
+                                            }
+                                    }
+                                }
+                            }
+                        }
+                        if let capMsg = snap.cableCapNotice {
                             Divider().opacity(0.4)
                             HStack(spacing: 6) {
                                 Image(systemName: "cable.connector")
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(VoltPalette.onHoldAmber)
-                                Text("Input capped at 60W — check USB-C cable rating")
+                                Text(capMsg)
                                     .font(.system(size: 10.5, weight: .medium))
                                     .foregroundStyle(VoltPalette.onHoldAmber)
                             }
@@ -352,7 +442,7 @@ struct PowerTab: View {
                     .monospacedDigit()
             } else {
                 Button {
-                    Haptics.alignment()
+                    Haptics.levelChange()
                     stressTester.start(
                         snapshotProvider: { monitor.snapshot },
                         onSavePeak: { s, peak in
@@ -837,23 +927,29 @@ struct PowerTab: View {
 
         return VoltCard(cornerRadius: 14, padding: 12) {
             if snap.isPluggedIn {
-                let inputW = sysW + chargeW
-                let total = max(0.1, inputW)
-                let sysFrac = CGFloat(sysW / total)
-                let chgFrac = CGFloat(chargeW / total)
+                let wallIn = snap.powerTelemetry?.negotiatedInputW ?? (sysW + chargeW)
+                let loadW = snap.powerTelemetry?.systemLoadW ?? sysW
+                let total = max(0.1, loadW + max(0, chargeW))
+                let sysFrac = CGFloat(loadW / total)
+                let chgFrac = CGFloat(max(0, chargeW) / total)
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        flowNode(icon: "powerplug.fill", label: "Input", value: String(format: "%.1f W", inputW), color: .blue)
+                        flowNode(icon: "powerplug.fill", label: "Wall In", value: String(format: "%.1f W", wallIn), color: .blue)
                         Image(systemName: "arrow.right")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.tertiary)
-                        flowNode(icon: "laptopcomputer", label: "System", value: String(format: "%.1f W", sysW), color: .primary)
-                        if chargeW >= 0.2 {
-                            Image(systemName: "plus")
+                        flowNode(icon: "laptopcomputer", label: "System", value: String(format: "%.1f W", loadW), color: .primary)
+                        if abs(battW) >= 0.2 {
+                            Image(systemName: battW > 0 ? "plus" : "minus")
                                 .font(.system(size: 9, weight: .bold))
                                 .foregroundStyle(.tertiary)
-                            flowNode(icon: "battery.100percent.bolt", label: "Charge", value: String(format: "+%.1f W", chargeW), color: .green)
+                            flowNode(
+                                icon: battW > 0 ? "battery.100percent.bolt" : "exclamationmark.triangle.fill",
+                                label: "Battery",
+                                value: String(format: "%+.1f W", battW),
+                                color: battW > 0 ? .green : .orange
+                            )
                         }
                         Spacer(minLength: 0)
                     }
@@ -960,23 +1056,222 @@ struct PowerTab: View {
                 if uiState.usbPowerExpanded {
                     VStack(spacing: 5) {
                         ForEach(hardwareContext.usbDevices) { dev in
-                            HStack {
-                                Text(dev.name)
-                                    .font(.system(size: 10.5))
-                                    .lineLimit(1)
+                            HStack(spacing: 6) {
+                                VStack(alignment: .leading, spacing: 0.5) {
+                                    Text(dev.name)
+                                        .font(.system(size: 10.5))
+                                        .lineLimit(1)
+                                    if let vendor = dev.vendor {
+                                        Text(vendor)
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
                                 Spacer()
-                                Text(dev.currentmA > 0 ? "\(dev.currentmA) mA" : "Bus")
+                                Text(dev.currentLabel)
                                     .font(.system(size: 10, weight: .medium, design: .rounded))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
                             .padding(.leading, 18)
                         }
-                        Text("Estimated from USB 5V bus allocation.")
+                        Text(snap.isPluggedIn ? "Estimated from USB 5V bus allocation." : "Bus-powered devices draw from battery while unplugged (5V estimate).")
                             .font(.system(size: 9))
                             .foregroundStyle(.tertiary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.leading, 18)
+                    }
+                }
+            }
+        }
+    }
+
+    private var tripBudgetCard: some View {
+        let active = settings.tripBudgetStatus(snapshot: snap)
+        return VoltCard(cornerRadius: VoltBarMetrics.cardRadius, padding: 11) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Label("Trip Budget", systemImage: "airplane")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer()
+                    if let active {
+                        let color: Color = active.isOverBudget ? VoltPalette.onHoldAmber : .green
+                        Text(active.isOverBudget ? "Over Budget" : "On Track")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(color)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(color.opacity(0.15), in: Capsule())
+                        Button {
+                            Haptics.alignment()
+                            settings.tripBudgetTargetEnd = 0
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear Trip Budget")
+                    } else {
+                        Text("Reserve \(settings.tripBudgetReservePercent)%")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    ForEach([2, 4, 6, 8], id: \.self) { hrs in
+                        Button {
+                            Haptics.alignment()
+                            settings.tripBudgetTargetEnd = Date().addingTimeInterval(TimeInterval(hrs * 3600)).timeIntervalSince1970
+                        } label: {
+                            Text("\(hrs)h")
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4.5)
+                                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if let active {
+                    Text(String(format: "%@ · Target ≤ %.1fW · Now %.1fW (floor %d%%)", active.remainingLabel, active.targetW, active.currentW, settings.tripBudgetReservePercent))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+        }
+    }
+
+    private var preventingSleepCard: some View {
+        VoltCard(cornerRadius: VoltBarMetrics.cardRadius, padding: 11) {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    Haptics.alignment()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        uiState.sleepBlockersPowerExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: uiState.sleepBlockersPowerExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12)
+                        Text("Preventing Sleep")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Spacer()
+                        Text(sleepBlockers.blockers.isEmpty ? "Clear" : "\(sleepBlockers.blockers.count)")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(sleepBlockers.blockers.isEmpty ? Color.green : VoltPalette.onHoldAmber)
+                            .monospacedDigit()
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if uiState.sleepBlockersPowerExpanded {
+                    if sleepBlockers.blockers.isEmpty {
+                        Text("No active sleep blockers")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 18)
+                    } else {
+                        VStack(spacing: 5) {
+                            ForEach(sleepBlockers.blockers.prefix(6)) { b in
+                                HStack(spacing: 7) {
+                                    if let icon = b.icon {
+                                        Image(nsImage: icon).resizable().frame(width: 15, height: 15)
+                                    } else {
+                                        Image(systemName: b.isVoltBar ? "bolt.fill" : "moon.zzz.fill")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(b.isVoltBar ? Color.accentColor : .secondary)
+                                            .frame(width: 15)
+                                    }
+                                    VStack(alignment: .leading, spacing: 0.5) {
+                                        HStack(spacing: 4) {
+                                            Text(b.processName)
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .lineLimit(1)
+                                            if b.isVoltBar {
+                                                Text("VoltBar")
+                                                    .font(.system(size: 8.5, weight: .bold))
+                                                    .foregroundStyle(Color.accentColor)
+                                                    .padding(.horizontal, 4)
+                                                    .padding(.vertical, 1)
+                                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                            }
+                                        }
+                                        Text("\(b.assertionType) · \(b.reason)")
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    if let dur = b.formattedDuration {
+                                        Text(dur)
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .monospacedDigit()
+                                    }
+                                }
+                                .padding(.leading, 14)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var thermalSensorsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                Haptics.alignment()
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    uiState.fansThermalsExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: uiState.fansThermalsExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Text("Thermal Sensors")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text("\(snap.thermalSensors.count)")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if uiState.fansThermalsExpanded {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 5) {
+                    ForEach(snap.thermalSensors) { sensor in
+                        HStack {
+                            Text(sensor.label)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Text(settings.tempUnit.format(sensor.celsius, decimals: 0))
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                 }
             }

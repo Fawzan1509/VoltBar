@@ -85,7 +85,10 @@ final class KeepAwakeManager: ObservableObject {
         isLoadingBlockers = true
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let parsed = Self.fetchSleepBlockers()
+            let raw = SleepBlockerInspector.readAssertions()
+            let parsed = raw
+                .filter { !$0.isVoltBar }
+                .map { SleepBlocker(pid: Int($0.pid), processName: $0.processName, assertion: $0.assertionType, reason: $0.reason) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.sleepBlockers = parsed
@@ -130,70 +133,5 @@ final class KeepAwakeManager: ObservableObject {
             hasAssertion = false
             assertionID = 0
         }
-    }
-
-    /// Parses read-only `pmset -g assertions` output off the main thread for active sleep-preventing processes.
-    private static func fetchSleepBlockers() -> [SleepBlocker] {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-        proc.arguments = ["-g", "assertions"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
-
-        do {
-            try proc.run()
-        } catch {
-            return []
-        }
-
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        guard let output = String(data: data, encoding: .utf8) else { return [] }
-
-        let targetAssertions = ["PreventUserIdleSystemSleep", "PreventUserIdleDisplaySleep"]
-        let pattern = #"^\s*pid\s+(\d+)\(([^)]+)\):\s+[^\s]+\s+\d+\s+([A-Za-z]+)\s+"([^"]*)""#
-        let regex = try? NSRegularExpression(pattern: pattern, options: [])
-
-        var blockers: [SleepBlocker] = []
-        var seen = Set<String>()
-
-        for rawLine in output.split(separator: "\n") {
-            let line = String(rawLine)
-            guard targetAssertions.contains(where: { line.contains($0) }) else { continue }
-            guard let regex else { continue }
-            let range = NSRange(line.startIndex..<line.endIndex, in: line)
-            guard let match = regex.firstMatch(in: line, options: [], range: range),
-                  match.numberOfRanges >= 5,
-                  let pidRange = Range(match.range(at: 1), in: line),
-                  let nameRange = Range(match.range(at: 2), in: line),
-                  let assertRange = Range(match.range(at: 3), in: line),
-                  let reasonRange = Range(match.range(at: 4), in: line) else {
-                continue
-            }
-
-            let pid = Int(line[pidRange]) ?? 0
-            let name = String(line[nameRange])
-            let assertion = String(line[assertRange])
-            let reason = String(line[reasonRange])
-
-            // Exclude VoltBar itself
-            if name.lowercased().contains("voltbar") || reason.lowercased().contains("voltbar") {
-                continue
-            }
-
-            let dedupKey = "\(name)|\(assertion)"
-            guard !seen.contains(dedupKey) else { continue }
-            seen.insert(dedupKey)
-
-            blockers.append(SleepBlocker(
-                pid: pid,
-                processName: name,
-                assertion: assertion == "PreventUserIdleDisplaySleep" ? "Display Sleep" : "System Sleep",
-                reason: reason
-            ))
-        }
-
-        return blockers.sorted { $0.processName.localizedCaseInsensitiveCompare($1.processName) == .orderedAscending }
     }
 }

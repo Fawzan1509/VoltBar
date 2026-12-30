@@ -22,6 +22,9 @@ public final class HardwareTelemetryReader {
         snap.smcSystemPowerW = smcData.systemPowerW
         snap.smcTemperatureC = smcData.batteryTempC
         snap.fanRPMs = smcData.fanRPMs
+        snap.fanCount = smcData.fanCount
+        snap.fans = smcData.fans
+        snap.thermalSensors = smcData.thermalSensors
         return snap
     }
 
@@ -146,6 +149,25 @@ public final class HardwareTelemetryReader {
                             manufacturer: mfg,
                             modelID: modelID
                         )
+                    }
+                    // Parse USB-PD PDO profiles from UsbHvcMenu when exposed
+                    if let hvcMenu = adapter["UsbHvcMenu"] as? [[String: Any]] {
+                        let activeIdx = (adapter["UsbHvcHvcIndex"] as? NSNumber)?.intValue
+                        var rails: [USBPDRail] = []
+                        for (idx, item) in hvcMenu.enumerated() {
+                            let mv = (item["MaxVoltage"] as? NSNumber)?.doubleValue ?? 0
+                            let ma = (item["MaxCurrent"] as? NSNumber)?.doubleValue ?? 0
+                            let v = mv > 100 ? mv / 1000.0 : mv
+                            let a = ma > 100 ? ma / 1000.0 : ma
+                            if v >= 4.0 && v <= 55.0 && a >= 0.5 && a <= 10.0 {
+                                let matchesActive: Bool = {
+                                    if let activeIdx { return idx == activeIdx }
+                                    return aVolt > 0 && abs(v - aVolt) < 1.0
+                                }()
+                                rails.append(USBPDRail(voltageV: v, currentA: a, isActive: matchesActive))
+                            }
+                        }
+                        snap.usbPDRails = rails
                     }
                 }
 

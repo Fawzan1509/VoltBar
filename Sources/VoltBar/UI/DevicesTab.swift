@@ -3,6 +3,7 @@ import SwiftUI
 struct DevicesTab: View {
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var peripherals: PeripheralMonitor
+    @EnvironmentObject private var peripheralHistory: PeripheralHistoryStore
     @EnvironmentObject private var localSync: LocalSyncManager
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var uiState: UIState
@@ -234,6 +235,13 @@ struct DevicesTab: View {
                         Text(isHidden ? "\(device.source) · Hidden" : device.source)
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
+                        if let forecast = peripheralHistory.forecastText(for: device.id) {
+                            let isLow = (peripheralHistory.daysRemaining(for: device.id) ?? 99) <= 1
+                            Text(forecast)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(isLow ? Color.orange : Color.secondary)
+                                .monospacedDigit()
+                        }
                     }
                     Spacer()
                     if let pct = device.batteryPercent {

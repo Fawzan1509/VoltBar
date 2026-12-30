@@ -1,8 +1,60 @@
 import Foundation
 
 public enum VoltBarVersion {
-    public static let marketing = "2.0.0"
-    public static let build = "13"
+    public static let marketing = "2.1.0"
+    public static let build = "14"
+}
+
+public struct USBPDRail: Codable, Identifiable, Equatable {
+    public var id: String { "\(Int((voltageV * 10).rounded()))-\(Int((currentA * 100).rounded()))" }
+    public var voltageV: Double
+    public var currentA: Double
+    public var watts: Int { Int((voltageV * currentA).rounded()) }
+    public var isActive: Bool
+
+    public init(voltageV: Double, currentA: Double, isActive: Bool = false) {
+        self.voltageV = voltageV
+        self.currentA = currentA
+        self.isActive = isActive
+    }
+
+    public var label: String {
+        let vStr = voltageV.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0fV", voltageV) : String(format: "%.1fV", voltageV)
+        let aStr = currentA.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0fA", currentA) : String(format: "%.1fA", currentA)
+        let epr = watts > 100 ? " EPR" : ""
+        return "\(vStr)/\(aStr) (\(watts)W\(epr))"
+    }
+}
+
+public struct FanReading: Codable, Identifiable, Equatable {
+    public var id: Int { index }
+    public var index: Int
+    public var rpm: Int
+    public var maxRPM: Int?
+
+    public init(index: Int, rpm: Int, maxRPM: Int? = nil) {
+        self.index = index
+        self.rpm = rpm
+        self.maxRPM = maxRPM
+    }
+
+    public var speedPercent: Int? {
+        guard let mx = maxRPM, mx > 0 else { return nil }
+        return max(0, min(100, Int((Double(rpm) / Double(mx) * 100.0).rounded())))
+    }
+}
+
+public struct ThermalSensorReading: Codable, Identifiable, Equatable {
+    public var id: String { key }
+    public var key: String
+    public var label: String
+    public var celsius: Double
+
+    public init(key: String, label: String, celsius: Double) {
+        self.key = key
+        self.label = label
+        self.celsius = celsius
+    }
 }
 
 public enum CellBalanceStatus: String, Codable, Equatable {
@@ -187,8 +239,12 @@ public struct CoreBatteryReading {
     public var smcSystemPowerW: Double?
     public var smcTemperatureC: Double?
     public var fanRPMs: [Int] = []
+    public var fanCount: Int = 0
+    public var fans: [FanReading] = []
+    public var thermalSensors: [ThermalSensorReading] = []
 
     public var adapter: CoreAdapterInfo?
+    public var usbPDRails: [USBPDRail] = []
     public var powerTelemetry: PowerTelemetryInfo?
     public var cellVoltages: CellVoltageInfo?
     public var lifetimeStats: LifetimeStats?
@@ -315,6 +371,9 @@ public struct WidgetSnapshot: Codable, Equatable {
     public var timeRemainingMinutes: Int?
     public var keepAwakeActive: Bool
     public var peripherals: [WidgetPeripheralSnapshot]
+    public var nearbyMacName: String?
+    public var nearbyMacPercent: Int?
+    public var nearbyMacCharging: Bool?
 
     public init(
         updatedAt: Date = Date(),
@@ -330,7 +389,10 @@ public struct WidgetSnapshot: Codable, Equatable {
         systemPowerW: Double? = nil,
         timeRemainingMinutes: Int? = nil,
         keepAwakeActive: Bool = false,
-        peripherals: [WidgetPeripheralSnapshot] = []
+        peripherals: [WidgetPeripheralSnapshot] = [],
+        nearbyMacName: String? = nil,
+        nearbyMacPercent: Int? = nil,
+        nearbyMacCharging: Bool? = nil
     ) {
         self.updatedAt = updatedAt
         self.hasBattery = hasBattery
@@ -346,6 +408,9 @@ public struct WidgetSnapshot: Codable, Equatable {
         self.timeRemainingMinutes = timeRemainingMinutes
         self.keepAwakeActive = keepAwakeActive
         self.peripherals = peripherals
+        self.nearbyMacName = nearbyMacName
+        self.nearbyMacPercent = nearbyMacPercent
+        self.nearbyMacCharging = nearbyMacCharging
     }
 }
 

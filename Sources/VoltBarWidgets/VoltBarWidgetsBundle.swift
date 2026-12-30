@@ -152,14 +152,28 @@ struct VoltBarWidgetView: View {
                             metric("Temp", snap.temperatureC.map { String(format: "%.0f°", $0) } ?? "—")
                             metric("Power", detailText)
                         }
-                        if !snap.peripherals.isEmpty {
-                            HStack(spacing: 8) {
+                        if !snap.peripherals.isEmpty || (snap.nearbyMacName != nil && snap.nearbyMacPercent != nil) {
+                            HStack(spacing: 6) {
                                 ForEach(snap.peripherals.prefix(2)) { dev in
                                     HStack(spacing: 4) {
                                         Circle()
                                             .fill(dev.percent <= 20 ? Color.red : Color.green)
                                             .frame(width: 6, height: 6)
                                         Text("\(dev.name) \(dev.percent)%")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .lineLimit(1)
+                                            .monospacedDigit()
+                                    }
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(Color.primary.opacity(0.08), in: Capsule())
+                                }
+                                if snap.peripherals.count < 2, let mName = snap.nearbyMacName, let mPct = snap.nearbyMacPercent {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: snap.nearbyMacCharging == true ? "bolt.fill" : "laptopcomputer")
+                                            .font(.system(size: 8.5))
+                                            .foregroundStyle(snap.nearbyMacCharging == true ? Color.green : Color.secondary)
+                                        Text("\(mName) \(mPct)%")
                                             .font(.system(size: 10, weight: .medium))
                                             .lineLimit(1)
                                             .monospacedDigit()
@@ -263,12 +277,63 @@ struct KeepAwakeControlWidget: ControlWidget {
     }
 }
 
+@available(macOS 26.0, *)
+struct OpenVoltBarOverviewIntent: AppIntent {
+    static var title: LocalizedStringResource = "Open VoltBar Overview"
+    static var description = IntentDescription("Opens VoltBar's Overview popover.")
+    static var openAppWhenRun: Bool = true
+
+    func perform() async throws -> some IntentResult {
+        return .result()
+    }
+}
+
+@available(macOS 26.0, *)
+struct LivePowerControlValue: Equatable {
+    var percent: Int
+    var watts: Double
+    var isCharging: Bool
+}
+
+@available(macOS 26.0, *)
+struct LivePowerControlValueProvider: ControlValueProvider {
+    var previewValue: LivePowerControlValue {
+        LivePowerControlValue(percent: 80, watts: 12.4, isCharging: false)
+    }
+
+    func currentValue() async throws -> LivePowerControlValue {
+        let s = WidgetSnapshotStore.read()
+        let w = s.map { $0.isCharging ? $0.powerW : ($0.systemPowerW ?? abs($0.powerW)) } ?? 0
+        return LivePowerControlValue(percent: s?.percent ?? 0, watts: w, isCharging: s?.isCharging ?? false)
+    }
+}
+
+@available(macOS 26.0, *)
+struct LivePowerControlWidget: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(
+            kind: "local.voltbar.control.livepower",
+            provider: LivePowerControlValueProvider()
+        ) { value in
+            ControlWidgetButton(action: OpenVoltBarOverviewIntent()) {
+                Label(
+                    String(format: "%d%% · %.0fW", value.percent, abs(value.watts)),
+                    systemImage: value.isCharging ? "bolt.fill" : "battery.75percent"
+                )
+            }
+        }
+        .displayName("VoltBar Live Power")
+        .description("Shows live battery % and system wattage.")
+    }
+}
+
 @main
 struct VoltBarWidgetsBundle: WidgetBundle {
     var body: some Widget {
         VoltBarDesktopWidget()
         if #available(macOS 26.0, *) {
             KeepAwakeControlWidget()
+            LivePowerControlWidget()
         }
     }
 }

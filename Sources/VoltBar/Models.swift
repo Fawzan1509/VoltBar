@@ -111,6 +111,7 @@ enum MenuBarIconStyle: String, CaseIterable, Identifiable {
     case voltBolt
     case powerGauge
     case sparkline
+    case prismBolt
 
     var id: String { rawValue }
 
@@ -120,6 +121,7 @@ enum MenuBarIconStyle: String, CaseIterable, Identifiable {
         case .voltBolt: return "Bolt"
         case .powerGauge: return "Gauge"
         case .sparkline: return "Spark"
+        case .prismBolt: return "Prism Bolt"
         }
     }
 }
@@ -412,9 +414,23 @@ struct DrainInsight: Equatable {
 }
 
 enum Haptics {
+    private static var lastScrubTime: CFTimeInterval = 0
+
     static func alignment() {
         guard UserDefaults.standard.object(forKey: "vb.hapticsEnabled") as? Bool ?? true else { return }
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+    }
+
+    static func levelChange() {
+        guard UserDefaults.standard.object(forKey: "vb.hapticsEnabled") as? Bool ?? true else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .default)
+    }
+
+    static func throttledAlignment(minInterval: CFTimeInterval = 0.06) {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastScrubTime >= minInterval else { return }
+        lastScrubTime = now
+        alignment()
     }
 }
 
@@ -663,6 +679,8 @@ struct BatterySnapshot: Equatable {
     var smoothedTimeToEmptyMinutes: Int?
     var ewmaDischargeW: Double? = nil
     var ewmaChargeW: Double? = nil
+    /// True when plugged in, not on hold, and battery is actively draining (>= 2.0 W) for >= 45s.
+    var isHybridDrain: Bool = false
     var isPowerDeficit: Bool = false
     var manufactureDate: Date? = nil
 
@@ -684,8 +702,12 @@ struct BatterySnapshot: Equatable {
     var smcSystemPowerW: Double?
     var smcTemperatureC: Double?
     var fanRPMs: [Int] = []
+    var fanCount: Int = 0
+    var fans: [FanReading] = []
+    var thermalSensors: [ThermalSensorReading] = []
 
     var adapter: PowerAdapterInfo?
+    var usbPDRails: [USBPDRail] = []
     var powerTelemetry: PowerTelemetryInfo?
     var cellVoltages: CellVoltageInfo?
     var lifetimeStats: LifetimeStats?
@@ -800,6 +822,20 @@ struct BatterySnapshot: Equatable {
             return vIn >= 18.0 && vIn <= 22.0 && aIn > 0 && aIn <= 3.05 && (vIn * aIn) <= 62.0
         }
         return adapter.voltageV >= 18.0 && adapter.amperageA > 0 && adapter.amperageA <= 3.05
+    }
+
+    var cableCapNotice: String? {
+        guard isPluggedIn, let maxRail = usbPDRails.map(\.watts).max(), let adapter = adapter else { return nil }
+        if adapter.watts >= 90 && maxRail <= 62 {
+            return "Adapter appears capped at 60W (20V/3A non-eMarked cable)"
+        }
+        if adapter.watts >= 130 && maxRail <= 102 {
+            return "Adapter appears capped at 100W (20V/5A non-EPR cable)"
+        }
+        if isCableBottlenecked {
+            return "Input capped at 60W — check USB-C cable rating"
+        }
+        return nil
     }
 
     var rawHealthPercent: Int? {
@@ -988,9 +1024,15 @@ final class UIState: ObservableObject {
     @Published var newMilestoneDirection: CustomMilestone.Direction = .falling
     @Published var newMilestoneSound: Bool = false
     @Published var usbPowerExpanded: Bool = true
+    @Published var uiStateTripBudgetHours: Int = 4
     @Published var settingsSearchQuery: String = ""
     @Published var externalHudNote: String? = nil
     @Published var ssdExpanded: Bool = false
+    @Published var usbRailsExpanded: Bool = false
+    @Published var sleepBlockersPowerExpanded: Bool = true
+    @Published var fansThermalsExpanded: Bool = true
+    @Published var recentChargesExpanded: Bool = false
+    @Published var copiedIntegrationSnippet: String? = nil
 }
 
 final class AppSettings: ObservableObject {
@@ -1167,6 +1209,106 @@ final class AppSettings: ObservableObject {
     @Published var hideHudFromScreenCapture: Bool {
         didSet { defaults.set(hideHudFromScreenCapture, forKey: "vb.hideHudFromScreenCapture") }
     }
+    @Published var prismBoltSemanticColor: Bool {
+        didSet { defaults.set(prismBoltSemanticColor, forKey: "vb.prismBoltSemanticColor") }
+    }
+    @Published var hybridDrainAlertEnabled: Bool {
+        didSet { defaults.set(hybridDrainAlertEnabled, forKey: "vb.hybridDrainAlertEnabled") }
+    }
+    @Published var sleepAutopsyMinHours: Int {
+        didSet { defaults.set(sleepAutopsyMinHours, forKey: "vb.sleepAutopsyMinHours") }
+    }
+    @Published var sleepDrainAlertPercentPerHour: Double {
+        didSet { defaults.set(sleepDrainAlertPercentPerHour, forKey: "vb.sleepDrainAlertPercentPerHour") }
+    }
+    @Published var smartPlugEnabled: Bool {
+        didSet { defaults.set(smartPlugEnabled, forKey: "vb.smartPlugEnabled") }
+    }
+    @Published var smartPlugHighPercent: Int {
+        didSet { defaults.set(smartPlugHighPercent, forKey: "vb.smartPlugHighPercent") }
+    }
+    @Published var smartPlugLowPercent: Int {
+        didSet { defaults.set(smartPlugLowPercent, forKey: "vb.smartPlugLowPercent") }
+    }
+    @Published var smartPlugActionType: SmartPlugActionType {
+        didSet { defaults.set(smartPlugActionType.rawValue, forKey: "vb.smartPlugActionType") }
+    }
+    @Published var smartPlugOffTarget: String {
+        didSet { defaults.set(smartPlugOffTarget, forKey: "vb.smartPlugOffTarget") }
+    }
+    @Published var smartPlugOnTarget: String {
+        didSet { defaults.set(smartPlugOnTarget, forKey: "vb.smartPlugOnTarget") }
+    }
+    @Published var autoKeepAwakeBundleIDs: [String] {
+        didSet { defaults.set(autoKeepAwakeBundleIDs, forKey: "vb.autoKeepAwakeBundleIDs") }
+    }
+    @Published var autoKeepAwakeMode: AwakeMode {
+        didSet { defaults.set(autoKeepAwakeMode.rawValue, forKey: "vb.autoKeepAwakeMode") }
+    }
+    @Published var autoKeepAwakeMinBattery: Int {
+        didSet { defaults.set(autoKeepAwakeMinBattery, forKey: "vb.autoKeepAwakeMinBattery") }
+    }
+    @Published var automationRules: [AutomationRule] {
+        didSet {
+            if let data = try? JSONEncoder().encode(automationRules) {
+                defaults.set(data, forKey: "vb.automationRules")
+            }
+        }
+    }
+    @Published var zenMenuBarEnabled: Bool {
+        didSet { defaults.set(zenMenuBarEnabled, forKey: "vb.zenMenuBarEnabled") }
+    }
+    @Published var zenLowPercent: Int {
+        didSet { defaults.set(zenLowPercent, forKey: "vb.zenLowPercent") }
+    }
+    @Published var zenHighPercent: Int {
+        didSet { defaults.set(zenHighPercent, forKey: "vb.zenHighPercent") }
+    }
+    @Published var zenWattThreshold: Double {
+        didSet { defaults.set(zenWattThreshold, forKey: "vb.zenWattThreshold") }
+    }
+    @Published var tripBudgetTargetEnd: Double {
+        didSet { defaults.set(tripBudgetTargetEnd, forKey: "vb.tripBudgetTargetEnd") }
+    }
+    @Published var tripBudgetReservePercent: Int {
+        didSet { defaults.set(tripBudgetReservePercent, forKey: "vb.tripBudgetReservePercent") }
+    }
+    @Published var peripheralLowDaysAlertEnabled: Bool {
+        didSet { defaults.set(peripheralLowDaysAlertEnabled, forKey: "vb.peripheralLowDaysAlertEnabled") }
+    }
+    @Published var energyCurrency: String {
+        didSet { defaults.set(energyCurrency, forKey: "vb.energyCurrency") }
+    }
+    @Published var energyRatePerKWh: Double {
+        didSet { defaults.set(energyRatePerKWh, forKey: "vb.energyRatePerKWh") }
+    }
+    @Published var pinnedActivityPillEnabled: Bool {
+        didSet { defaults.set(pinnedActivityPillEnabled, forKey: "vb.pinnedActivityPillEnabled") }
+    }
+    @Published var burnRateOverlayVisible: Bool {
+        didSet { defaults.set(burnRateOverlayVisible, forKey: "vb.burnRateOverlayVisible") }
+    }
+    @Published var burnRateOverlayOrigin: String {
+        didSet { defaults.set(burnRateOverlayOrigin, forKey: "vb.burnRateOverlayOrigin") }
+    }
+    @Published var nearbyMacAlertsEnabled: Bool {
+        didSet { defaults.set(nearbyMacAlertsEnabled, forKey: "vb.nearbyMacAlertsEnabled") }
+    }
+    @Published var soundCuesEnabled: Bool {
+        didSet { defaults.set(soundCuesEnabled, forKey: "vb.soundCuesEnabled") }
+    }
+    @Published var soundCuePlugIn: SoundCueOption {
+        didSet { defaults.set(soundCuePlugIn.rawValue, forKey: "vb.soundCuePlugIn") }
+    }
+    @Published var soundCueUnplugTarget: SoundCueOption {
+        didSet { defaults.set(soundCueUnplugTarget.rawValue, forKey: "vb.soundCueUnplugTarget") }
+    }
+    @Published var soundCueCritical: SoundCueOption {
+        didSet { defaults.set(soundCueCritical.rawValue, forKey: "vb.soundCueCritical") }
+    }
+    @Published var soundCueRuleTriggered: SoundCueOption {
+        didSet { defaults.set(soundCueRuleTriggered.rawValue, forKey: "vb.soundCueRuleTriggered") }
+    }
     @Published var globalHotkey: GlobalHotkeyOption {
         didSet {
             defaults.set(globalHotkey.rawValue, forKey: "vb.globalHotkey")
@@ -1260,6 +1402,37 @@ final class AppSettings: ObservableObject {
             "vb.hudExternalMonitorsEnabled": true,
             "vb.suppressHudWhenMirroring": true,
             "vb.hideHudFromScreenCapture": false,
+            "vb.prismBoltSemanticColor": true,
+            "vb.hybridDrainAlertEnabled": true,
+            "vb.sleepAutopsyMinHours": 2,
+            "vb.sleepDrainAlertPercentPerHour": 1.5,
+            "vb.smartPlugEnabled": false,
+            "vb.smartPlugHighPercent": 80,
+            "vb.smartPlugLowPercent": 40,
+            "vb.smartPlugActionType": SmartPlugActionType.webhook.rawValue,
+            "vb.smartPlugOffTarget": "",
+            "vb.smartPlugOnTarget": "",
+            "vb.autoKeepAwakeBundleIDs": [String](),
+            "vb.autoKeepAwakeMode": AwakeMode.mac.rawValue,
+            "vb.autoKeepAwakeMinBattery": 20,
+            "vb.zenMenuBarEnabled": false,
+            "vb.zenLowPercent": 30,
+            "vb.zenHighPercent": 80,
+            "vb.zenWattThreshold": 25.0,
+            "vb.tripBudgetTargetEnd": 0.0,
+            "vb.tripBudgetReservePercent": 10,
+            "vb.peripheralLowDaysAlertEnabled": true,
+            "vb.energyCurrency": Locale.current.currencySymbol ?? "$",
+            "vb.energyRatePerKWh": 0.15,
+            "vb.pinnedActivityPillEnabled": false,
+            "vb.burnRateOverlayVisible": false,
+            "vb.burnRateOverlayOrigin": "",
+            "vb.nearbyMacAlertsEnabled": true,
+            "vb.soundCuesEnabled": false,
+            "vb.soundCuePlugIn": SoundCueOption.glass.rawValue,
+            "vb.soundCueUnplugTarget": SoundCueOption.tink.rawValue,
+            "vb.soundCueCritical": SoundCueOption.hero.rawValue,
+            "vb.soundCueRuleTriggered": SoundCueOption.pop.rawValue,
             "vb.showClockTimeEstimate": true,
             "vb.floatingHudAlertsEnabled": false,
             "vb.menuBarAutoExpand": false,
@@ -1341,6 +1514,54 @@ final class AppSettings: ObservableObject {
         self.hudExternalMonitorsEnabled = defaults.bool(forKey: "vb.hudExternalMonitorsEnabled")
         self.suppressHudWhenMirroring = defaults.bool(forKey: "vb.suppressHudWhenMirroring")
         self.hideHudFromScreenCapture = defaults.bool(forKey: "vb.hideHudFromScreenCapture")
+        self.prismBoltSemanticColor = defaults.bool(forKey: "vb.prismBoltSemanticColor")
+        self.hybridDrainAlertEnabled = defaults.bool(forKey: "vb.hybridDrainAlertEnabled")
+        let minHrs = defaults.integer(forKey: "vb.sleepAutopsyMinHours")
+        self.sleepAutopsyMinHours = max(1, min(12, minHrs == 0 ? 2 : minHrs))
+        let pctPerHr = defaults.double(forKey: "vb.sleepDrainAlertPercentPerHour")
+        self.sleepDrainAlertPercentPerHour = pctPerHr > 0 ? pctPerHr : 1.5
+        self.smartPlugEnabled = defaults.bool(forKey: "vb.smartPlugEnabled")
+        let spHi = defaults.integer(forKey: "vb.smartPlugHighPercent")
+        self.smartPlugHighPercent = (50...100).contains(spHi) ? spHi : 80
+        let spLo = defaults.integer(forKey: "vb.smartPlugLowPercent")
+        self.smartPlugLowPercent = (10...70).contains(spLo) ? spLo : 40
+        self.smartPlugActionType = SmartPlugActionType(rawValue: defaults.string(forKey: "vb.smartPlugActionType") ?? "") ?? .webhook
+        self.smartPlugOffTarget = defaults.string(forKey: "vb.smartPlugOffTarget") ?? ""
+        self.smartPlugOnTarget = defaults.string(forKey: "vb.smartPlugOnTarget") ?? ""
+        self.autoKeepAwakeBundleIDs = defaults.stringArray(forKey: "vb.autoKeepAwakeBundleIDs") ?? []
+        self.autoKeepAwakeMode = AwakeMode(rawValue: defaults.string(forKey: "vb.autoKeepAwakeMode") ?? "") ?? .mac
+        let akMin = defaults.integer(forKey: "vb.autoKeepAwakeMinBattery")
+        self.autoKeepAwakeMinBattery = (5...50).contains(akMin) ? akMin : 20
+        if let rData = defaults.data(forKey: "vb.automationRules"),
+           let decoded = try? JSONDecoder().decode([AutomationRule].self, from: rData) {
+            self.automationRules = decoded
+        } else {
+            self.automationRules = []
+        }
+        self.zenMenuBarEnabled = defaults.bool(forKey: "vb.zenMenuBarEnabled")
+        let zLo = defaults.integer(forKey: "vb.zenLowPercent")
+        self.zenLowPercent = (10...60).contains(zLo) ? zLo : 30
+        let zHi = defaults.integer(forKey: "vb.zenHighPercent")
+        self.zenHighPercent = (60...100).contains(zHi) ? zHi : 80
+        let zW = defaults.double(forKey: "vb.zenWattThreshold")
+        self.zenWattThreshold = zW > 0 ? zW : 25.0
+        self.tripBudgetTargetEnd = defaults.double(forKey: "vb.tripBudgetTargetEnd")
+        let tbRes = defaults.integer(forKey: "vb.tripBudgetReservePercent")
+        self.tripBudgetReservePercent = (0...30).contains(tbRes) ? tbRes : 10
+        self.peripheralLowDaysAlertEnabled = defaults.bool(forKey: "vb.peripheralLowDaysAlertEnabled")
+        let curr = defaults.string(forKey: "vb.energyCurrency") ?? ""
+        self.energyCurrency = curr.isEmpty ? (Locale.current.currencySymbol ?? "$") : curr
+        let rate = defaults.double(forKey: "vb.energyRatePerKWh")
+        self.energyRatePerKWh = rate >= 0 ? rate : 0.15
+        self.pinnedActivityPillEnabled = defaults.bool(forKey: "vb.pinnedActivityPillEnabled")
+        self.burnRateOverlayVisible = defaults.bool(forKey: "vb.burnRateOverlayVisible")
+        self.burnRateOverlayOrigin = defaults.string(forKey: "vb.burnRateOverlayOrigin") ?? ""
+        self.nearbyMacAlertsEnabled = defaults.bool(forKey: "vb.nearbyMacAlertsEnabled")
+        self.soundCuesEnabled = defaults.bool(forKey: "vb.soundCuesEnabled")
+        self.soundCuePlugIn = SoundCueOption(rawValue: defaults.string(forKey: "vb.soundCuePlugIn") ?? "") ?? .glass
+        self.soundCueUnplugTarget = SoundCueOption(rawValue: defaults.string(forKey: "vb.soundCueUnplugTarget") ?? "") ?? .tink
+        self.soundCueCritical = SoundCueOption(rawValue: defaults.string(forKey: "vb.soundCueCritical") ?? "") ?? .hero
+        self.soundCueRuleTriggered = SoundCueOption(rawValue: defaults.string(forKey: "vb.soundCueRuleTriggered") ?? "") ?? .pop
         if let rawHK = defaults.string(forKey: "vb.globalHotkey"),
            let opt = GlobalHotkeyOption(rawValue: rawHK) {
             self.globalHotkey = opt
@@ -1353,6 +1574,26 @@ final class AppSettings: ObservableObject {
         } else {
             self.customMilestones = []
         }
+    }
+
+    /// Computes live Trip Budget status when a target end time is active while unplugged.
+    func tripBudgetStatus(snapshot: BatterySnapshot) -> (isActive: Bool, targetW: Double, currentW: Double, isOverBudget: Bool, remainingLabel: String)? {
+        guard tripBudgetTargetEnd > 0, snapshot.hasBattery, !snapshot.isPluggedIn else { return nil }
+        let remSeconds = tripBudgetTargetEnd - Date().timeIntervalSince1970
+        guard remSeconds > 60 else { return nil }
+        let remHours = remSeconds / 3600.0
+        let totalWh = (Double(snapshot.currentChargemAh) * snapshot.effectiveVoltageV) / 1000.0
+        let reserveFraction = Double(max(0, min(50, tripBudgetReservePercent))) / 100.0
+        let usableMaxWh = (Double(max(1, snapshot.rawMaxCapacitymAh > 0 ? snapshot.rawMaxCapacitymAh : snapshot.designCapacitymAh)) * snapshot.effectiveVoltageV) / 1000.0
+        let usableWh = max(0, totalWh - (usableMaxWh * reserveFraction))
+        let targetW = usableWh / remHours
+        let currentW = snapshot.powerBudgetCurrentDrawW
+        let over = currentW >= 0.2 && currentW > targetW
+        let mins = Int((remSeconds / 60.0).rounded())
+        let h = mins / 60
+        let m = mins % 60
+        let label = h > 0 ? "\(h)h \(m)m left" : "\(m)m left"
+        return (true, targetW, currentW, over, label)
     }
 
     /// Removes all `vb.*` preferences while preserving Sparkle updater state and log files.
@@ -1422,6 +1663,7 @@ final class AppSettings: ObservableObject {
         self.hudExternalMonitorsEnabled = defaults.bool(forKey: "vb.hudExternalMonitorsEnabled")
         self.suppressHudWhenMirroring = defaults.bool(forKey: "vb.suppressHudWhenMirroring")
         self.hideHudFromScreenCapture = defaults.bool(forKey: "vb.hideHudFromScreenCapture")
+        self.prismBoltSemanticColor = defaults.bool(forKey: "vb.prismBoltSemanticColor")
         if let rawHK = defaults.string(forKey: "vb.globalHotkey"),
            let opt = GlobalHotkeyOption(rawValue: rawHK) {
             self.globalHotkey = opt

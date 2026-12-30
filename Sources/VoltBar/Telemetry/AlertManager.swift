@@ -5,6 +5,7 @@ import UserNotifications
 
 final class AlertManager {
     private var unplugLatched = false
+    private var hybridDrainLatched = false
     private var lowLatched = false
     private var heatLatched = false
     private var clamshellHeatLatched = false
@@ -13,6 +14,8 @@ final class AlertManager {
     private var criticalLatched = false
     private var milestoneLatched: Set<UUID> = []
     private var peripheralLatched: Set<String> = []
+    private var nearbyMacLatched: Set<String> = []
+    private var lastPlugStateForSound: Bool? = nil
     private var permissionRequested = false
     private let settings: AppSettings
     private let hudController: FloatingHUDController
@@ -48,10 +51,58 @@ final class AlertManager {
             notchHUD.dismissCriticalIfShowing()
         }
 
+        // Plug-in sound cue
+        if let prevPlug = lastPlugStateForSound, !prevPlug && snapshot.isPluggedIn {
+            SoundCuePlayer.play(
+                settings.soundCuePlugIn,
+                enabledGlobally: settings.soundCuesEnabled,
+                isCritical: false,
+                suppressWhenMirroring: settings.suppressHudWhenMirroring
+            )
+        }
+        lastPlugStateForSound = snapshot.isPluggedIn
+
+        // 0. Hybrid Drain (Drain-on-AC) warning
+        if settings.hybridDrainAlertEnabled && snapshot.isHybridDrain {
+            if !hybridDrainLatched {
+                hybridDrainLatched = true
+                let drawText = String(format: "−%.1fW", abs(snapshot.batteryPowerW))
+                let title = "Draining on AC (\(drawText))"
+                let body = "Charger cannot keep up with system load."
+                if settings.hudStyle == .notch {
+                    notchHUD.show(.alert(
+                        id: "vb.hybriddrain",
+                        title: title,
+                        subtitle: body,
+                        pillText: drawText,
+                        icon: "bolt.trianglebadge.exclamationmark.fill",
+                        accent: .orange,
+                        duration: 5.0
+                    ))
+                }
+                post(
+                    id: "vb.hybriddrain",
+                    title: title,
+                    body: body,
+                    hudIcon: "bolt.trianglebadge.exclamationmark.fill",
+                    hudAccent: .orange,
+                    skipNotch: true
+                )
+            }
+        } else if !snapshot.isPluggedIn || snapshot.batteryPowerW > 0.25 {
+            hybridDrainLatched = false
+        }
+
         // 1. Unplug reminder
         if settings.unplugReminderEnabled && snapshot.isPluggedIn && snapshot.percent >= settings.unplugTargetPercent {
             if !unplugLatched {
                 unplugLatched = true
+                SoundCuePlayer.play(
+                    settings.soundCueUnplugTarget,
+                    enabledGlobally: settings.soundCuesEnabled,
+                    isCritical: false,
+                    suppressWhenMirroring: settings.suppressHudWhenMirroring
+                )
                 if settings.hudStyle == .notch && settings.floatingHudAlertsEnabled {
                     notchHUD.show(.compact(
                         id: "vb.unplug",
@@ -213,6 +264,12 @@ final class AlertManager {
         if settings.criticalAlertEnabled, !snapshot.isPluggedIn, snapshot.percent <= settings.criticalAlertThreshold {
             if !criticalLatched {
                 criticalLatched = true
+                SoundCuePlayer.play(
+                    settings.soundCueCritical,
+                    enabledGlobally: settings.soundCuesEnabled,
+                    isCritical: true,
+                    suppressWhenMirroring: false
+                )
                 let mins = snapshot.effectiveTimeEstimateMinutes(mode: settings.timeEstimateMode)
                 if settings.hudStyle == .notch {
                     notchHUD.show(.critical(percent: snapshot.percent, minutesLeft: mins))
@@ -311,13 +368,62 @@ final class AlertManager {
     }
 
     func notifySleepDrain(session: SleepSession, threshold: Int) {
+        let rateStr = String(format: "%.1f%%/hr", session.drainRatePerHour)
         post(
             id: "vb.sleepdrain",
-            title: "High Sleep Drain — −\(session.percentLost)%",
-            body: "Dropped from \(session.startPercent)% to \(session.endPercent)% over \(session.formattedDuration) (alert threshold: \(threshold)%).",
+            title: "Sleep Drain — −\(session.percentLost)% (\(rateStr))",
+            body: "Dropped \(session.startPercent)% → \(session.endPercent)% over \(session.formattedDuration) (alert ≥ \(threshold)%).",
             hudIcon: "bed.double.fill",
             hudAccent: .orange
         )
+    }
+
+    func notifyPeripheralLowDays(device: PeripheralDevice, days: Int) {
+        let label = days == 0 ? "under 1 day left" : "~\(days) day left"
+        post(
+            id: "vb.periph.days.\(device.id)",
+            title: "\(device.name) — \(label)",
+            body: "Estimated battery runtime is low based on recent usage.",
+            hudIcon: device.kind.systemImage,
+            hudAccent: .orange
+        )
+    }
+
+    func evaluateNearbyMacs(_ macs: [NearbyMac], settings: AppSettings) {
+        guard settings.localSyncEnabled && settings.nearbyMacAlertsEnabled else { return }
+        for mac in macs where mac.modelClass != "Desktop" {
+            let highKey = "\(mac.id):high"
+            let lowKey = "\(mac.id):low"
+            if mac.isPluggedIn && mac.percent >= 95 {
+                if !nearbyMacLatched.contains(highKey) {
+                    nearbyMacLatched.insert(highKey)
+                    post(
+                        id: "vb.mac.\(highKey)",
+                        title: "\(mac.name) — \(mac.percent)%",
+                        body: mac.percent >= 100 ? "Fully charged on AC." : "Almost fully charged.",
+                        hudIcon: "laptopcomputer",
+                        hudAccent: .green
+                    )
+                }
+            } else if !mac.isPluggedIn || mac.percent <= 88 {
+                nearbyMacLatched.remove(highKey)
+            }
+
+            if !mac.isPluggedIn && mac.percent < 15 {
+                if !nearbyMacLatched.contains(lowKey) {
+                    nearbyMacLatched.insert(lowKey)
+                    post(
+                        id: "vb.mac.\(lowKey)",
+                        title: "\(mac.name) Low — \(mac.percent)%",
+                        body: "Nearby Mac battery is below 15%.",
+                        hudIcon: "laptopcomputer",
+                        hudAccent: .red
+                    )
+                }
+            } else if mac.isPluggedIn || mac.percent >= 22 {
+                nearbyMacLatched.remove(lowKey)
+            }
+        }
     }
 
     func notifyKeepAwakeStopped(percent: Int, threshold: Int) {
