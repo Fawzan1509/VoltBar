@@ -9,7 +9,11 @@ final class MenuBarPanel: NSPanel {
 
 final class MenuBarPanelController: NSObject {
     private let statusItem: NSStatusItem
-    private let panel: MenuBarPanel
+    /// Lazily instantiated on first status item click so startup memory stays minimal.
+    private var panel: MenuBarPanel?
+    private var resignActiveObserver: NSObjectProtocol?
+    private var closeGeneration: Int = 0
+    private(set) var isPanelVisible: Bool = false
     private let settings: AppSettings
     private let uiState: UIState
     private let accessibility: AccessibilityMonitor
@@ -17,6 +21,7 @@ final class MenuBarPanelController: NSObject {
     private let notchHUD: NotchHUDController
     private let monitor: BatteryMonitor
     private let history: HistoryStore
+    private let historyCache: HistoryWindowCache
     private let healthLog: HealthLogStore
     private let adapterProfiles: AdapterProfileStore
     private let webhooks: WebhookManager
@@ -62,6 +67,7 @@ final class MenuBarPanelController: NSObject {
         notchHUD: NotchHUDController,
         monitor: BatteryMonitor,
         history: HistoryStore,
+        historyCache: HistoryWindowCache,
         healthLog: HealthLogStore,
         adapterProfiles: AdapterProfileStore,
         webhooks: WebhookManager,
@@ -96,6 +102,7 @@ final class MenuBarPanelController: NSObject {
         self.notchHUD = notchHUD
         self.monitor = monitor
         self.history = history
+        self.historyCache = historyCache
         self.healthLog = healthLog
         self.adapterProfiles = adapterProfiles
         self.webhooks = webhooks
@@ -124,15 +131,8 @@ final class MenuBarPanelController: NSObject {
         self.onRefresh = onRefresh
 
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        self.panel = MenuBarPanel(
-            contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
 
         super.init()
-        configurePanel()
         configureStatusItem()
         configureHotKey()
         bindUpdates()
@@ -146,22 +146,46 @@ final class MenuBarPanelController: NSObject {
     }
 
     deinit {
+        shutdown()
+    }
+
+    func shutdown() {
         removeMonitors()
         if let obs = screenObserver {
             NotificationCenter.default.removeObserver(obs)
+            screenObserver = nil
         }
+        panel?.orderOut(nil)
+        panel?.contentView = nil
     }
 
-    private func configurePanel() {
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.level = .popUpMenu
-        panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
-        panel.hidesOnDeactivate = false
-        panel.isMovableByWindowBackground = false
-        panel.appearance = settings.appearanceMode.nsAppearance
+    private func ensurePanel() -> MenuBarPanel {
+        if let panel {
+            if panel.contentView == nil {
+                panel.contentView = makeHostingView()
+            }
+            return panel
+        }
+        let created = MenuBarPanel(
+            contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        created.isOpaque = false
+        created.backgroundColor = .clear
+        created.hasShadow = true
+        created.level = .popUpMenu
+        created.collectionBehavior = [.transient, .moveToActiveSpace, .ignoresCycle, .fullScreenAuxiliary]
+        created.hidesOnDeactivate = false
+        created.isMovableByWindowBackground = false
+        created.appearance = settings.appearanceMode.nsAppearance
+        created.contentView = makeHostingView()
+        self.panel = created
+        return created
+    }
 
+    private func makeHostingView() -> NSView {
         let rootView = PopoverRootView(
             onRefresh: onRefresh,
             onClose: { [weak self] in self?.closePanel() },
@@ -174,6 +198,7 @@ final class MenuBarPanelController: NSObject {
         .environmentObject(notchHUD)
         .environmentObject(monitor)
         .environmentObject(history)
+        .environmentObject(historyCache)
         .environmentObject(healthLog)
         .environmentObject(adapterProfiles)
         .environmentObject(webhooks)
@@ -201,7 +226,7 @@ final class MenuBarPanelController: NSObject {
         let hosting = NSHostingView(rootView: rootView)
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
-        panel.contentView = hosting
+        return hosting
     }
 
     private func configureStatusItem() {
@@ -220,13 +245,7 @@ final class MenuBarPanelController: NSObject {
     }
 
     private func bindUpdates() {
-        monitor.$snapshot
-            .receive(on: RunLoop.main)
-            .sink { [weak self] snap in
-                self?.updateStatusItem(with: snap)
-            }
-            .store(in: &cancellables)
-
+        // Menu bar updates now fire directly via VoltBarApp's background callback (zero SwiftUI objectWillChange blasts while closed).
         settings.$menuBarMode
             .receive(on: RunLoop.main)
             .sink { [weak self] mode in
@@ -287,7 +306,7 @@ final class MenuBarPanelController: NSObject {
         settings.$appearanceMode
             .receive(on: RunLoop.main)
             .sink { [weak self] mode in
-                self?.panel.appearance = mode.nsAppearance
+                self?.panel?.appearance = mode.nsAppearance
             }
             .store(in: &cancellables)
 
@@ -358,6 +377,16 @@ final class MenuBarPanelController: NSObject {
         guard settings.menuBarAutoExpand else { return settings.menuBarMode }
         let isCalm = snap.isPluggedIn && !snap.isPowerDeficit && !isHot && (!snap.hasBattery || snap.percent > settings.lowBatteryThreshold)
         return isCalm ? .icon : settings.menuBarMode
+    }
+
+    func updateStatusItemFromBackground(_ snap: BatterySnapshot) {
+        if Thread.isMainThread {
+            updateStatusItem(with: snap)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.updateStatusItem(with: snap)
+            }
+        }
     }
 
     private func updateStatusItem(with snap: BatterySnapshot) {
@@ -461,7 +490,7 @@ final class MenuBarPanelController: NSObject {
         let event = NSApp.currentEvent
         let isRightClick = event?.type == .rightMouseUp || (event?.modifierFlags.contains(.control) == true)
         if isRightClick {
-            if panel.isVisible {
+            if panel?.isVisible == true {
                 closePanel()
             }
             showContextMenu(relativeTo: sender)
@@ -621,7 +650,7 @@ final class MenuBarPanelController: NSObject {
     }
 
     @objc private func togglePanel() {
-        if panel.isVisible {
+        if isPanelVisible {
             closePanel()
         } else {
             openPanel()
@@ -648,7 +677,7 @@ final class MenuBarPanelController: NSObject {
     }
 
     private func ensurePanelOnScreen() {
-        guard panel.isVisible else { return }
+        guard let panel, panel.isVisible else { return }
         if !uiState.isPinned {
             let origin = anchoredOrigin()
             panel.setFrameOrigin(origin)
@@ -662,6 +691,7 @@ final class MenuBarPanelController: NSObject {
     func togglePin() {
         uiState.isPinned.toggle()
         Haptics.levelChange()
+        let panel = ensurePanel()
         if uiState.isPinned {
             panel.level = .floating
             panel.isMovableByWindowBackground = true
@@ -669,32 +699,60 @@ final class MenuBarPanelController: NSObject {
         } else {
             panel.level = .popUpMenu
             panel.isMovableByWindowBackground = false
-            panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+            panel.collectionBehavior = [.transient, .moveToActiveSpace, .ignoresCycle, .fullScreenAuxiliary]
             let target = anchoredOrigin()
             let rect = NSRect(x: target.x, y: target.y, width: panelWidth, height: panelHeight)
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.2
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().setFrame(rect, display: true)
+            if accessibility.reduceMotion {
+                panel.setFrame(rect, display: true)
+            } else {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.2
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    panel.animator().setFrame(rect, display: true)
+                }
             }
         }
     }
 
     func openPanel() {
+        closeGeneration += 1
+        let panel = ensurePanel()
+        panel.appearance = settings.appearanceMode.nsAppearance
         if !uiState.isPinned {
             let origin = anchoredOrigin()
             panel.setFrame(NSRect(x: origin.x, y: origin.y, width: panelWidth, height: panelHeight), display: true)
         }
+
+        // Control Center–style crisp top-anchored scale (0.97 -> 1.0) + opacity fade (~180 ms).
+        let reduceMotion = accessibility.reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.alphaValue = 0
+        let collapsedTransform = Self.topAnchoredScale(0.97, height: panelHeight)
+        if let layer = panel.contentView?.layer {
+            layer.removeAllAnimations()
+            layer.transform = reduceMotion ? CATransform3DIdentity : collapsedTransform
+        }
+
         // Passive focus discipline: order front without stealing keyboard focus from active apps/terminals.
         panel.orderFront(nil)
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            ctx.duration = reduceMotion ? 0.10 : 0.18
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
             panel.animator().alphaValue = 1
         }
+        if !reduceMotion, let layer = panel.contentView?.layer {
+            let anim = CASpringAnimation(keyPath: "transform")
+            anim.fromValue = NSValue(caTransform3D: collapsedTransform)
+            anim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+            anim.damping = 26
+            anim.stiffness = 420
+            anim.mass = 0.85
+            anim.duration = 0.19
+            layer.transform = CATransform3DIdentity
+            layer.add(anim, forKey: "openScale")
+        }
 
+        isPanelVisible = true
         uiState.popoverVisible = true
         monitor.setPopoverOpen(true)
         if settings.selectedTab == .devices {
@@ -702,10 +760,10 @@ final class MenuBarPanelController: NSObject {
             localSync.startBrowsing()
         }
         if settings.selectedTab == .power {
-            hardwareContext.refresh()
-            sleepBlockers.refresh()
+            if settings.modUsbPower { hardwareContext.refresh() }
+            if settings.modSleepBlockers { sleepBlockers.refresh() }
             processEnergy.start()
-            if settings.showSsdHealth {
+            if settings.showSsdHealth && settings.modSsdSmart {
                 nvmeReader.refreshIfNeeded(force: false)
             }
         }
@@ -717,6 +775,7 @@ final class MenuBarPanelController: NSObject {
 
     func closePanel() {
         removeMonitors()
+        isPanelVisible = false
         uiState.popoverVisible = false
         monitor.setPopoverOpen(false)
         processEnergy.stop()
@@ -728,32 +787,68 @@ final class MenuBarPanelController: NSObject {
         uiState.lastHapticSampleID = nil
         uiState.settingsSearchQuery = ""
         uiState.externalHudNote = nil
+        guard let panel, panel.isVisible else { return }
+
+        let gen = closeGeneration + 1
+        closeGeneration = gen
+        let reduceMotion = accessibility.reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        if !reduceMotion, let layer = panel.contentView?.layer {
+            let anim = CABasicAnimation(keyPath: "transform")
+            anim.fromValue = NSValue(caTransform3D: layer.transform)
+            anim.toValue = NSValue(caTransform3D: Self.topAnchoredScale(0.97, height: panelHeight))
+            anim.duration = 0.12
+            anim.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            layer.add(anim, forKey: "closeScale")
+        }
+
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.12
+            ctx.duration = reduceMotion ? 0.08 : 0.12
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
-            self?.panel.orderOut(nil)
+        }, completionHandler: { [weak self, weak panel] in
+            guard let self, self.closeGeneration == gen else { return }
+            panel?.contentView?.layer?.transform = CATransform3DIdentity
+            panel?.orderOut(nil)
+            // Detach hosting view when unpinned & closed to release idle Metal VRAM.
+            if !self.uiState.isPinned {
+                panel?.contentView = nil
+            }
         })
+    }
+
+    private static func topAnchoredScale(_ s: CGFloat, height: CGFloat) -> CATransform3D {
+        let dy = height * (1.0 - s) * 0.5
+        var t = CATransform3DMakeTranslation(0, dy, 0)
+        t = CATransform3DScale(t, s, s, 1.0)
+        return t
     }
 
     private func installMonitors() {
         removeMonitors()
         eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self, self.panel.isVisible, !self.uiState.isPinned else { return }
+            guard let self, let panel = self.panel, panel.isVisible, !self.uiState.isPinned else { return }
+            self.closePanel()
+        }
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.isPanelVisible, !self.uiState.isPinned else { return }
             self.closePanel()
         }
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            guard let self, self.panel.isVisible, event.window === self.panel else { return event }
-            if let hit = self.panel.contentView?.hitTest(event.locationInWindow),
+            guard let self, let panel = self.panel, panel.isVisible, event.window === panel else { return event }
+            if let hit = panel.contentView?.hitTest(event.locationInWindow),
                hit is NSTextField || hit is NSTextView || hit.superview is NSTextField {
                 NSApp.activate(ignoringOtherApps: false)
-                self.panel.makeKey()
+                panel.makeKey()
             }
             return event
         }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.panel.isVisible else { return event }
+            guard let self, let panel = self.panel, panel.isVisible else { return event }
             if event.keyCode == 53 { // Esc
                 if !self.uiState.isPinned {
                     self.closePanel()
@@ -783,7 +878,7 @@ final class MenuBarPanelController: NSObject {
                 case "f":
                     if self.settings.selectedTab == .settings {
                         NSApp.activate(ignoringOtherApps: false)
-                        self.panel.makeKey()
+                        panel.makeKey()
                         NotificationCenter.default.post(name: Notification.Name("local.voltbar.focusSettingsSearch"), object: nil)
                         return nil
                     }
@@ -815,6 +910,10 @@ final class MenuBarPanelController: NSObject {
         if let m = localClickMonitor {
             NSEvent.removeMonitor(m)
             localClickMonitor = nil
+        }
+        if let obs = resignActiveObserver {
+            NotificationCenter.default.removeObserver(obs)
+            resignActiveObserver = nil
         }
     }
 }

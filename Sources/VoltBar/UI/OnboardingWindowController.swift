@@ -87,12 +87,22 @@ struct OnboardingView: View {
         .background(onboardingBackground)
     }
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
     @ViewBuilder
     private var onboardingBackground: some View {
-        if #available(macOS 26.0, *) {
-            Rectangle().fill(Color.clear).glassEffect(.regular, in: .rect(cornerRadius: 20))
+        let shape = RoundedRectangle(cornerRadius: VoltBarRadius.panel, style: .continuous)
+        if reduceTransparency {
+            shape
+                .fill(Color(nsColor: .windowBackgroundColor))
+                .overlay(shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.5 : 0.16), lineWidth: 1))
+        } else if #available(macOS 26.0, *) {
+            shape
+                .fill(Color.clear)
+                .glassEffect(.regular, in: shape)
         } else {
-            Rectangle().fill(.ultraThinMaterial)
+            shape.fill(.ultraThinMaterial)
         }
     }
 
@@ -126,6 +136,21 @@ struct OnboardingView: View {
                     settings.zenMenuBarEnabled = true
                 }
             }
+
+            Button {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension") {
+                    if !NSWorkspace.shared.open(url) {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
+                    }
+                }
+            } label: {
+                Text("Hide macOS stock battery icon →")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Control Center → Battery → turn off Show in Menu Bar")
         }
     }
 
@@ -235,9 +260,9 @@ struct OnboardingView: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(active ? Color.accentColor.opacity(0.6) : Color.white.opacity(0.12), lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: VoltBarRadius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: VoltBarRadius.card, style: .continuous).strokeBorder(active ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.12), lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: VoltBarRadius.card, style: .continuous))
         }
         .buttonStyle(.plain)
     }

@@ -124,17 +124,9 @@ struct DevicesTab: View {
             }
 
             if visibleDevices.isEmpty {
-                VoltCard(cornerRadius: 13, padding: 16) {
+                VoltCard(cornerRadius: VoltBarRadius.card, padding: 14) {
                     VStack(spacing: 6) {
-                        Image(systemName: "airpodspro")
-                            .font(.system(size: 24))
-                            .foregroundStyle(.secondary)
-                        Text(emptyTitle)
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("Pair Magic accessories or open your AirPods case nearby. VoltBar listens only while this tab is open.")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
+                        CalmEmptyState(symbol: "airpodspro", caption: emptyTitle)
                         if peripherals.bluetoothState == .unauthorized {
                             Button {
                                 if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
@@ -150,8 +142,8 @@ struct DevicesTab: View {
                                     .overlay(Capsule().strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1))
                                     .contentShape(Capsule())
                             }
-                            .buttonStyle(.plain)
-                            .padding(.top, 4)
+                            .buttonStyle(VoltBarTactileButtonStyle(shape: Capsule()))
+                            .padding(.top, 2)
                             .help("Grant Bluetooth access in System Settings")
                         }
                     }

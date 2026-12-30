@@ -117,7 +117,7 @@ final class KeepAwakeManager: ObservableObject {
                 self.remainingSeconds = rem
             }
         }
-        countdownTimer?.tolerance = 0.2
+        countdownTimer?.tolerance = 0.25
     }
 
     private func stopCountdown() {

@@ -25,6 +25,38 @@ enum DiagnosticsExporter {
         lock.unlock()
     }
 
+    static func copyAnonymizedMarkdown(snapshot: BatterySnapshot, settings: AppSettings, nvmeReadable: Bool) {
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? VoltBarVersion.marketing
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? VoltBarVersion.build
+        let model = hardwareModel()
+        let osVer = ProcessInfo.processInfo.operatingSystemVersionString
+        let chip = chipBrand()
+        let fullmAh = snapshot.rawMaxCapacitymAh > 0 ? snapshot.rawMaxCapacitymAh : snapshot.nominalCapacitymAh
+        let adp = snapshot.isPluggedIn
+            ? snapshot.adapter.map { "\($0.watts)W / \(String(format: "%.1fV", $0.voltageV)) / \(String(format: "%.2fA", $0.amperageA))" } ?? "Connected"
+            : "Unplugged"
+        let md = """
+        ### VoltBar Diagnostics
+        - **App:** VoltBar v\(ver) (build \(build)) · Mode: `\(settings.interfaceMode.rawValue)` · Style: `\(settings.menuBarIconStyle.rawValue)`
+        - **System:** `\(model)` · \(chip) · macOS \(osVer)
+        - **Battery:** \(snapshot.percent)% · \(snapshot.statusLabel) · Health: \(snapshot.headlineHealthPercent.map { "\($0)%" } ?? "—") · Cycles: \(snapshot.cycleCount) · Capacity: \(fullmAh)/\(snapshot.designCapacitymAh) mAh
+        - **Adapter & PDOs:** \(adp) · Negotiated PDOs: \(snapshot.usbPDRails.count)
+        - **Hardware:** Fans: \(snapshot.fanCount > 0 ? "\(snapshot.fanCount)" : "\(snapshot.fanRPMs.count)") · SMC Readable: \(snapshot.smcAvailable ? "Yes" : "No") · NVMe SMART Readable: \(nvmeReadable ? "Yes" : "No") · External Displays: \(max(0, NSScreen.screens.count - 1))
+        - *No serials, UUIDs, usernames, hostnames, IPs, SSIDs, device names, or webhook tokens included.*
+        """
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+    }
+
+    private static func chipBrand() -> String {
+        var size = 0
+        sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0)
+        guard size > 0 else { return "Apple Silicon" }
+        var buf = [CChar](repeating: 0, count: size)
+        sysctlbyname("machdep.cpu.brand_string", &buf, &size, nil, 0)
+        return String(cString: buf)
+    }
+
     static func exportInteractive(snapshot: BatterySnapshot, completion: @escaping (String) -> Void) {
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd"

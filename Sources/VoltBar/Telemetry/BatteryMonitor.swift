@@ -2,10 +2,29 @@ import Combine
 import Foundation
 import IOKit
 import IOKit.ps
+import Observation
 import VoltBarCore
 
-final class BatteryMonitor: ObservableObject {
-    @Published private(set) var snapshot = BatterySnapshot()
+/// Macro-free `Observation.Observable` + `ObservableObject` battery telemetry store.
+/// Pauses SwiftUI `snapshot` publishing while the popover is closed while keeping menu bar/alert callbacks live.
+final class BatteryMonitor: ObservableObject, Observable {
+    private let _$observationRegistrar = ObservationRegistrar()
+    private var _snapshot = BatterySnapshot()
+    private(set) var latestSnapshot = BatterySnapshot()
+
+    var snapshot: BatterySnapshot {
+        get {
+            _$observationRegistrar.access(self, keyPath: \.snapshot)
+            return _snapshot
+        }
+        set {
+            _$observationRegistrar.withMutation(of: self, keyPath: \.snapshot) {
+                objectWillChange.send()
+                _snapshot = newValue
+            }
+        }
+    }
+
     @Published private(set) var lastChargeSession: ChargeSession?
 
     private let hardware = HardwareTelemetryReader()
@@ -56,21 +75,31 @@ final class BatteryMonitor: ObservableObject {
     /// Preview-only initializer for deterministic screenshot rendering (no timers, no IOKit, no UserDefaults writes).
     init(previewSnapshot: BatterySnapshot, lastChargeSession: ChargeSession? = nil) {
         self.onUpdateCallback = { _ in }
-        self.snapshot = previewSnapshot
+        self._snapshot = previewSnapshot
+        self.latestSnapshot = previewSnapshot
         self.lastChargeSession = lastChargeSession
     }
 
     deinit {
+        shutdown()
+    }
+
+    func shutdown() {
         timer?.invalidate()
+        timer = nil
         if let src = psRunLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
+            psRunLoopSource = nil
         }
+        hardware.close()
     }
 
     func setPopoverOpen(_ open: Bool) {
         popoverOpen = open
         updatePollingSchedule()
         if open {
+            // Immediately sync latest cached reading to SwiftUI before refreshing hardware
+            snapshot = latestSnapshot
             refresh()
         }
     }
@@ -83,12 +112,16 @@ final class BatteryMonitor: ObservableObject {
 
     private func updatePollingSchedule() {
         let desired: TimeInterval
-        if popoverOpen || fastPollingForMenuBar {
+        if popoverOpen {
+            desired = 2.0
+        } else if fastPollingForMenuBar {
             desired = 3.0
         } else if ProcessInfo.processInfo.isLowPowerModeEnabled {
             desired = 45.0
+        } else if latestSnapshot.isPluggedIn {
+            desired = 18.0
         } else {
-            desired = 30.0
+            desired = 25.0
         }
         guard desired != currentInterval else { return }
         currentInterval = desired
@@ -96,8 +129,8 @@ final class BatteryMonitor: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: desired, repeats: true) { [weak self] _ in
             self?.refresh()
         }
-        // Coalesce wakeups with 20% leeway
-        timer?.tolerance = max(0.5, desired * 0.2)
+        // Coalesce wakeups on Apple Silicon E-cores with 25% leeway.
+        timer?.tolerance = max(0.5, desired * 0.25)
     }
 
     func refresh() {
@@ -113,11 +146,17 @@ final class BatteryMonitor: ObservableObject {
         }
 
         if Thread.isMainThread {
-            snapshot = next
+            latestSnapshot = next
+            if popoverOpen {
+                snapshot = next
+            }
             onUpdateCallback(next)
         } else {
             DispatchQueue.main.async {
-                self.snapshot = next
+                self.latestSnapshot = next
+                if self.popoverOpen {
+                    self.snapshot = next
+                }
                 self.onUpdateCallback(next)
             }
         }

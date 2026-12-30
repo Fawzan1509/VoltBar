@@ -25,6 +25,7 @@ public final class SMCReader {
     private static let tempKeys = ["TB0T", "TB1T", "TB2T"]
     private static let fanKeys = ["F0Ac", "F1Ac"]
 
+    private let lock = NSLock()
     private var conn: io_connect_t = 0
     private var keyInfoCache: [String: (size: UInt32, type: UInt32)] = [:]
     private var consecutiveFailures: Int = 0
@@ -38,9 +39,11 @@ public final class SMCReader {
     }
 
     public func read() -> SMCTelemetry {
+        lock.lock()
+        defer { lock.unlock() }
         var out = SMCTelemetry()
         guard consecutiveFailures < maxFailures else { return out }
-        guard ensureOpen() else {
+        guard ensureOpenLocked() else {
             consecutiveFailures = maxFailures
             return out
         }
@@ -63,7 +66,7 @@ public final class SMCReader {
         if out.batteryCurrentA == nil && out.batteryVoltageV == nil && out.systemPowerW == nil && out.batteryTempC == nil {
             consecutiveFailures += 1
             if consecutiveFailures >= maxFailures {
-                close()
+                closeLocked()
             }
         } else {
             consecutiveFailures = 0
@@ -71,7 +74,7 @@ public final class SMCReader {
         return out
     }
 
-    private func ensureOpen() -> Bool {
+    private func ensureOpenLocked() -> Bool {
         if conn != 0 { return true }
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
         guard service != 0 else { return false }
@@ -83,7 +86,13 @@ public final class SMCReader {
         return true
     }
 
-    private func close() {
+    public func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        closeLocked()
+    }
+
+    private func closeLocked() {
         if conn != 0 {
             IOServiceClose(conn)
             conn = 0
@@ -99,22 +108,33 @@ public final class SMCReader {
     }
 
     private func callSMC(_ input: [UInt8]) -> [UInt8]? {
-        var outBuf = [UInt8](repeating: 0, count: Self.kStructSize)
-        var outSize = Self.kStructSize
-        let kr = input.withUnsafeBytes { inPtr in
-            outBuf.withUnsafeMutableBytes { outPtr in
-                IOConnectCallStructMethod(
-                    conn,
-                    Self.kSMCKernelIndex,
-                    inPtr.baseAddress,
-                    Self.kStructSize,
-                    outPtr.baseAddress,
-                    &outSize
-                )
+        for attempt in 0..<2 {
+            var outBuf = [UInt8](repeating: 0, count: Self.kStructSize)
+            var outSize = Self.kStructSize
+            let kr = input.withUnsafeBytes { inPtr in
+                outBuf.withUnsafeMutableBytes { outPtr in
+                    IOConnectCallStructMethod(
+                        conn,
+                        Self.kSMCKernelIndex,
+                        inPtr.baseAddress,
+                        Self.kStructSize,
+                        outPtr.baseAddress,
+                        &outSize
+                    )
+                }
             }
+            if kr == KERN_SUCCESS {
+                return outBuf[40] == 0 ? outBuf : nil
+            }
+            // Recover once from an invalidated/stale port after sleep or SMC reset.
+            if attempt == 0 && (kr == kIOReturnNotOpen || kr == kIOReturnInvalid || kr == kIOReturnNotAttached || kr == kIOReturnBadArgument) {
+                closeLocked()
+                guard ensureOpenLocked() else { return nil }
+                continue
+            }
+            return nil
         }
-        guard kr == KERN_SUCCESS, outBuf[40] == 0 else { return nil }
-        return outBuf
+        return nil
     }
 
     private func writeUInt32(_ buf: inout [UInt8], offset: Int, value: UInt32) {

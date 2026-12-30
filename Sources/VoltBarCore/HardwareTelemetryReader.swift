@@ -5,15 +5,81 @@ import IOKit.ps
 /// Shared read-only IOKit + AppleSMC hardware telemetry reader used by both VoltBar and the `voltbar` CLI.
 public final class HardwareTelemetryReader {
     private let smc = SMCReader()
+    private let serviceLock = NSLock()
+    private var batteryService: io_service_t = 0
+    private var rootDomainService: io_service_t = 0
 
     public init() {}
+
+    deinit {
+        close()
+    }
+
+    public func close() {
+        serviceLock.lock()
+        if batteryService != 0 {
+            IOObjectRelease(batteryService)
+            batteryService = 0
+        }
+        if rootDomainService != 0 {
+            IOObjectRelease(rootDomainService)
+            rootDomainService = 0
+        }
+        serviceLock.unlock()
+        smc.close()
+    }
+
+    private func readBatteryProperties() -> [String: Any]? {
+        serviceLock.lock()
+        defer { serviceLock.unlock() }
+
+        for attempt in 0..<2 {
+            if batteryService == 0 {
+                batteryService = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+            }
+            guard batteryService != 0 else { return nil }
+
+            var propsRef: Unmanaged<CFMutableDictionary>?
+            let kr = IORegistryEntryCreateCFProperties(batteryService, &propsRef, kCFAllocatorDefault, 0)
+            if kr == KERN_SUCCESS, let dict = propsRef?.takeRetainedValue() as? [String: Any] {
+                return dict
+            }
+            // Stale handle after deep sleep or hardware reset — release and retry lazily once.
+            IOObjectRelease(batteryService)
+            batteryService = 0
+            if attempt == 1 { break }
+        }
+        return nil
+    }
+
+    private func readClamshellClosed() -> Bool {
+        serviceLock.lock()
+        defer { serviceLock.unlock() }
+
+        for attempt in 0..<2 {
+            if rootDomainService == 0 {
+                rootDomainService = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+            }
+            guard rootDomainService != 0 else { return false }
+
+            if let prop = IORegistryEntryCreateCFProperty(rootDomainService, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() {
+                if let b = prop as? Bool { return b }
+                if let n = prop as? NSNumber { return n.boolValue }
+                return false
+            }
+            IOObjectRelease(rootDomainService)
+            rootDomainService = 0
+            if attempt == 1 { break }
+        }
+        return false
+    }
 
     public func read() -> CoreBatteryReading {
         var snap = readIORegistryAndPowerSources()
         snap.timestamp = Date()
         snap.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         snap.thermalState = ProcessInfo.processInfo.thermalState
-        snap.isClamshellClosed = Self.readClamshellClosed()
+        snap.isClamshellClosed = readClamshellClosed()
 
         let smcData = smc.read()
         snap.smcAvailable = smcData.available
@@ -74,13 +140,8 @@ public final class HardwareTelemetryReader {
             snap.isPluggedIn = true
         }
 
-        // 2. IORegistry AppleSmartBattery (supports classic + macOS 27 BatteryData sub-dict)
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
-        if service != 0 {
-            defer { IOObjectRelease(service) }
-            var propsRef: Unmanaged<CFMutableDictionary>?
-            if IORegistryEntryCreateCFProperties(service, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
-               let dict = propsRef?.takeRetainedValue() as? [String: Any] {
+        // 2. Persistent IORegistry AppleSmartBattery handle (supports classic + macOS 27 BatteryData sub-dict)
+        if let dict = readBatteryProperties() {
                 let bData = dict["BatteryData"] as? [String: Any]
 
                 func intVal(_ key: String, fallbackSubKey: String? = nil) -> Int? {
@@ -252,21 +313,9 @@ public final class HardwareTelemetryReader {
                         )
                     }
                 }
-            }
         }
 
         return snap
-    }
-
-    private static func readClamshellClosed() -> Bool {
-        let rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
-        guard rootDomain != 0 else { return false }
-        defer { IOObjectRelease(rootDomain) }
-        if let prop = IORegistryEntryCreateCFProperty(rootDomain, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() {
-            if let b = prop as? Bool { return b }
-            if let n = prop as? NSNumber { return n.boolValue }
-        }
-        return false
     }
 
     private static func signedInt64(_ raw: Any?) -> Int64? {

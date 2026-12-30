@@ -118,7 +118,7 @@
 - **Backup & Restore:** Exports/imports `VoltBar-Backup-YYYY-MM-DD.json` (`schema_version: 1`) bundling `vb.*` preferences, `health_log.jsonl` (merged by date without losing newer local days), `adapter_profiles.json`, and configured `hooks.json` rules via `NSSavePanel` / `NSOpenPanel`.
 - **Overview Layout:** Toggle visibility (`eye`) and reorder lower Overview cards (`Power Budget`, `Last Sleep`, `Unplug Reminder`, `Keep Awake`) persisted in `vb.overviewCardOrder` / `vb.hiddenOverviewCards`.
 - **General:** **Capacity Unit** (`mAh` / `Wh`), **Time Estimate** (`Smoothed` / `macOS Native`, default `Smoothed`), **Wall-Clock Estimate** (`vb.showClockTimeEstimate`, default `true`), **Haptic Feedback** (`vb.hapticsEnabled`, default `true`), **Global Shortcut (`⌥⌘V`)** (default `false`), **Command-Line Tool (`voltbar`)** symlink status + one-click **Copy Install Command** button, **Backup & Restore** (`.json`), **Export Diagnostics…** (privacy-redacted), **Sparkle 2 Updates** (**`Check for Updates…`** button activating the menu bar agent + **`Automatically check for updates`** toggle off by default; detects Homebrew Cask installs and defers to `brew upgrade --cask voltbar`), and **Launch at Login** (`SMAppService.mainApp`).
-- **Apple Shortcuts (`AppIntents`):** Native read-only/control intents (`GetBatteryStatusIntent`, `GetBatteryHealthIntent`, `SetKeepAwakeDurationIntent`, plus legacy `SetKeepAwakeIntent`) registered via `VoltBarShortcutsProvider`, executable without opening a visible window.
+- **Apple Shortcuts & Spotlight (`AppIntents`):** Native read-only/control intents (`GetVoltBarStatusIntent`, `GetBatteryHealthIntent`, `StartKeepAwakeIntent`, `StopKeepAwakeIntent`, `ToggleBurnRatePillIntent`, plus legacy `GetBatteryStatusIntent` / `SetKeepAwakeDurationIntent`) registered via `VoltBarShortcutsProvider`, executable without opening a visible window.
 - **Desktop Widgets & Control Center (`VoltBarWidgets`):** Shared read-only `widget_snapshot.json` (App Group `group.local.voltbar.app` with `~/Library/Application Support/VoltBar/widget_snapshot.json` fallback) powering Small & Medium desktop widgets (macOS 26+ Liquid Glass, macOS 14–25 material fallback) and a macOS 26+ `ControlWidgetToggle` for Keep Awake.
 
 ---
@@ -212,6 +212,7 @@
 | Local Companion Dashboard | `vb.companionServerEnabled` | `Bool` | `true` / `false` | `false` |
 | Companion Port | `vb.companionServerPort` | `Int` | `1024`–`65535` | `8472` |
 | Companion PIN Lock | `vb.companionServerPinEnabled` | `Bool` | `true` / `false` | `true` |
+| Companion Auto-Pause on Battery | `vb.companionAutoPauseOnBattery` | `Bool` | `true` / `false` (pauses after 15m idle on battery) | `true` |
 | Companion 4-Digit PIN | `vb.companionServerPin` | `String` | 4 digits (regenerable) | *(random)* |
 | Onboarding Completed | `vb.hasCompletedOnboarding` | `Bool` | `true` / `false` (auto-skipped for upgraders) | `false` |
 | Low Power Shortcut Name | `vb.lowPowerShortcutName` | `String` | Apple Shortcut name | `"Toggle Low Power Mode"` |
@@ -254,7 +255,12 @@
 - **Smoothed Time Remaining (EWMA):** Tracks discharge power while unplugged using EWMA (`α = 0.15`), computing `remainingWh / ewmaW × 60` (`remainingWh = currentChargemAh × effectiveVoltageV / 1000`). Falls back gracefully to macOS native estimate during the first 2 minutes after unplugging or while charging/plugged in.
 - **Read-Only AppleSMC Keys:** `B0AC` (`si16` mA), `B0AV` (`ui16` mV), `PSTR`/`PDTR`/`PD0R` (system power W), `TB0T`/`TB1T`/`TB2T` (thermistors °C), `F0Ac`/`F1Ac` (fan RPM).
 - **Local Data Files (`~/Library/Application Support/VoltBar/`):**
-  - `history.jsonl` (14-day rolling telemetry)
+  - `history.jsonl` (30-day telemetry with automatic daily atomic compaction: last 7 days verbatim, >7 days compacted into 15-minute `avg`/`min`/`max` buckets; tracked via `vb.lastHistoryCompactionDate`; last 24h served from an in-memory ring buffer with zero disk I/O)
+- **Control Center Panel, Accessibility & Hardware Hygiene:**
+  - Borderless detached `MenuBarPanel` (`canBecomeKey = true`, `canBecomeMain = false`), lazily created on first status item click, anchored `6 pt` below the status item with `8 pt` multi-monitor clamping, crisp top-anchored `0.97 → 1.0` open/close animation, and lifecycle-scoped outside-click + deactivation monitors removed immediately on close.
+  - Concentric corner geometry tokens (`VoltBarRadius`: `20 pt` shell, `12 pt` cards, `8 pt` nested rows/charts, `.capsule` chips), top-radial Overview ambient state wash, hierarchical SF Symbols, `VoltBarTactileButtonStyle`, and full `Reduce Transparency`, `Increase Contrast`, and `Reduce Motion` support across panel, cards, Onboarding, and Burn-Rate Pill.
+  - Persistent `NSLock`-guarded `AppleSmartBattery`, `IOPMrootDomain`, and read-only `AppleSMC` handles with single-retry recovery on stale ports and deterministic teardown on quit. Background polling relaxes to `18 s` AC / `25 s` battery / `45 s` Low Power Mode (`2 s` open) alongside push-driven `IOPSNotificationCreateRunLoopSource` and 25% timer coalescing.
+  - Hidden Dynamic Island HUD, Burn-Rate Pill, Pinned Activity Pill, and unpinned closed panel detach their `NSHostingView` after `orderOut(nil)` to release idle Metal VRAM.
   - `sleep_sessions.jsonl` (last 50 unplugged sleep sessions with dark-wake diagnostics)
   - `health_log.jsonl` (append-only daily health log, never pruned)
   - `adapter_profiles.json` (saved charger/cable profiles with peak watts & session history)

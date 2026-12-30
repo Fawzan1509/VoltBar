@@ -583,21 +583,13 @@ final class NotchHUDController: ObservableObject {
     private func ensurePanel(metrics: NotchMetrics) -> NSPanel {
         if let panel {
             panel.sharingType = (settings?.hideHudFromScreenCapture == true) ? .none : .readOnly
+            if panel.contentView == nil {
+                panel.contentView = makeHostingView()
+            }
             return panel
         }
         model.metrics = metrics
-        let view = NotchIslandView(
-            model: model,
-            onHoverChanged: { [weak self] hovering in
-                self?.handleHover(hovering)
-            },
-            onDismiss: { [weak self] in
-                self?.collapseAndOrderOut()
-            }
-        )
-        let hosting = NSHostingView(rootView: view)
-        hosting.wantsLayer = true
-        hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        let hosting = makeHostingView()
 
         let p = NSPanel(
             contentRect: metrics.panelFrame,
@@ -615,6 +607,22 @@ final class NotchHUDController: ObservableObject {
         p.contentView = hosting
         self.panel = p
         return p
+    }
+
+    private func makeHostingView() -> NSHostingView<NotchIslandView> {
+        let view = NotchIslandView(
+            model: model,
+            onHoverChanged: { [weak self] hovering in
+                self?.handleHover(hovering)
+            },
+            onDismiss: { [weak self] in
+                self?.collapseAndOrderOut()
+            }
+        )
+        let hosting = NSHostingView(rootView: view)
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        return hosting
     }
 
     private func updateGeometryIfNeeded() {
@@ -747,6 +755,7 @@ final class NotchHUDController: ObservableObject {
                 self.model.event = nil
                 self.model.isHovered = false
                 p.orderOut(nil)
+                p.contentView = nil
             }
             collapseWorkItem = done
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: done)
@@ -762,6 +771,7 @@ final class NotchHUDController: ObservableObject {
             self.model.event = nil
             self.model.isHovered = false
             p.orderOut(nil)
+            p.contentView = nil
         }
         collapseWorkItem = done
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: done)

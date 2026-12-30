@@ -12,6 +12,9 @@ final class BurnRateOverlayViewModel: ObservableObject {
 
 struct BurnRateOverlayView: View {
     @ObservedObject var model: BurnRateOverlayViewModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     var onClose: () -> Void
     var onOpenPower: () -> Void
 
@@ -31,6 +34,7 @@ struct BurnRateOverlayView: View {
                 Button(action: onClose) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 11))
+                        .symbolRenderingMode(.hierarchical)
                         .foregroundStyle(.secondary)
                         .frame(width: 16, height: 16)
                         .contentShape(Circle())
@@ -44,7 +48,12 @@ struct BurnRateOverlayView: View {
         .background(overlayBackground)
         .overlay(
             Capsule()
-                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+                .strokeBorder(
+                    contrast == .increased
+                        ? Color.primary.opacity(0.45)
+                        : (colorScheme == .dark ? Color.white.opacity(0.22) : Color.black.opacity(0.10)),
+                    lineWidth: (contrast == .increased || reduceTransparency) ? 1.0 : 0.75
+                )
         )
         .clipShape(Capsule())
         .onHover { model.isHovered = $0 }
@@ -53,9 +62,12 @@ struct BurnRateOverlayView: View {
 
     @ViewBuilder
     private var overlayBackground: some View {
-        if #available(macOS 26.0, *), model.useGlass {
+        if reduceTransparency {
             Capsule()
-                .fill(Color.clear)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        } else if #available(macOS 26.0, *), model.useGlass {
+            Capsule()
+                .fill(colorScheme == .dark ? Color.clear : Color.white.opacity(0.42))
                 .glassEffect(.regular.interactive(), in: .capsule)
         } else {
             Capsule()
@@ -70,6 +82,7 @@ final class BurnRateOverlayController {
     private let settings: AppSettings
     private let onOpenPower: () -> Void
     private var moveObserver: NSObjectProtocol?
+    private var lastRenderDate: Date = .distantPast
 
     init(settings: AppSettings, onOpenPower: @escaping () -> Void) {
         self.settings = settings
@@ -82,12 +95,19 @@ final class BurnRateOverlayController {
         }
     }
 
-    func update(snapshot: BatterySnapshot, settings: AppSettings) {
+    func update(snapshot: BatterySnapshot, settings: AppSettings, forceFast: Bool = false) {
         viewModel.useGlass = settings.liquidGlassEnabled
         guard settings.burnRateOverlayVisible else {
             hide()
             return
         }
+        // Throttle overlay redraws to ~4s on battery unless a Stress Test or Benchmark is running.
+        let minInterval: TimeInterval = (snapshot.isPluggedIn || forceFast) ? 1.0 : 4.0
+        let now = Date()
+        if panel?.isVisible == true && now.timeIntervalSince(lastRenderDate) < minInterval {
+            return
+        }
+        lastRenderDate = now
 
         let battW = snapshot.batteryPowerW
         let wStr: String
@@ -119,7 +139,42 @@ final class BurnRateOverlayController {
     }
 
     func hide() {
-        panel?.orderOut(nil)
+        guard let panel else { return }
+        panel.orderOut(nil)
+        // Detach SwiftUI hosting view when hidden so idle Metal VRAM drops to zero.
+        panel.contentView = nil
+    }
+
+    private func makeHostingView() -> NSView {
+        let root = BurnRateOverlayView(
+            model: viewModel,
+            onClose: { [weak self] in
+                self?.settings.burnRateOverlayVisible = false
+                self?.hide()
+            },
+            onOpenPower: { [weak self] in
+                self?.onOpenPower()
+            }
+        )
+        .contextMenu {
+            Button("Open Power Tab") { [weak self] in
+                self?.onOpenPower()
+            }
+            Button(settings.hideHudFromScreenCapture ? "Allow in Screen Share" : "Hide from Screen Share") { [weak self] in
+                guard let self else { return }
+                self.settings.hideHudFromScreenCapture.toggle()
+                self.panel?.sharingType = self.settings.hideHudFromScreenCapture ? .none : .readOnly
+            }
+            Divider()
+            Button("Hide Overlay") { [weak self] in
+                self?.settings.burnRateOverlayVisible = false
+                self?.hide()
+            }
+        }
+        let hosting = NSHostingView(rootView: root)
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        return hosting
     }
 
     private func ensurePanelShown() {
@@ -137,37 +192,7 @@ final class BurnRateOverlayController {
             p.isMovableByWindowBackground = true
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
             p.sharingType = settings.hideHudFromScreenCapture ? .none : .readOnly
-
-            let root = BurnRateOverlayView(
-                model: viewModel,
-                onClose: { [weak self] in
-                    self?.settings.burnRateOverlayVisible = false
-                    self?.hide()
-                },
-                onOpenPower: { [weak self] in
-                    self?.onOpenPower()
-                }
-            )
-            .contextMenu {
-                Button("Open Power Tab") { [weak self] in
-                    self?.onOpenPower()
-                }
-                Button(settings.hideHudFromScreenCapture ? "Allow in Screen Share" : "Hide from Screen Share") { [weak self] in
-                    guard let self else { return }
-                    self.settings.hideHudFromScreenCapture.toggle()
-                    self.panel?.sharingType = self.settings.hideHudFromScreenCapture ? .none : .readOnly
-                }
-                Divider()
-                Button("Hide Overlay") { [weak self] in
-                    self?.settings.burnRateOverlayVisible = false
-                    self?.hide()
-                }
-            }
-
-            let hosting = NSHostingView(rootView: root)
-            hosting.wantsLayer = true
-            hosting.layer?.backgroundColor = NSColor.clear.cgColor
-            p.contentView = hosting
+            p.contentView = makeHostingView()
             p.setFrameOrigin(restoreOrigin())
 
             moveObserver = NotificationCenter.default.addObserver(
@@ -180,6 +205,8 @@ final class BurnRateOverlayController {
             }
 
             panel = p
+        } else if panel?.contentView == nil {
+            panel?.contentView = makeHostingView()
         }
 
         panel?.sharingType = settings.hideHudFromScreenCapture ? .none : .readOnly
@@ -344,16 +371,10 @@ final class PinnedActivityPillController {
             p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             p.sharingType = settings.hideHudFromScreenCapture ? .none : .readOnly
-            let root = PinnedActivityPillView(
-                model: viewModel,
-                onTap: { [weak self] in self?.onOpenPower() },
-                onStopOrHide: { [weak self] in self?.onStop() }
-            )
-            let hosting = NSHostingView(rootView: root)
-            hosting.wantsLayer = true
-            hosting.layer?.backgroundColor = NSColor.clear.cgColor
-            p.contentView = hosting
+            p.contentView = makeHostingView()
             panel = p
+        } else if panel?.contentView == nil {
+            panel?.contentView = makeHostingView()
         }
 
         panel?.sharingType = settings.hideHudFromScreenCapture ? .none : .readOnly
@@ -363,7 +384,21 @@ final class PinnedActivityPillController {
         }
     }
 
+    private func makeHostingView() -> NSView {
+        let root = PinnedActivityPillView(
+            model: viewModel,
+            onTap: { [weak self] in self?.onOpenPower() },
+            onStopOrHide: { [weak self] in self?.onStop() }
+        )
+        let hosting = NSHostingView(rootView: root)
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        return hosting
+    }
+
     func hide() {
-        panel?.orderOut(nil)
+        guard let panel else { return }
+        panel.orderOut(nil)
+        panel.contentView = nil
     }
 }

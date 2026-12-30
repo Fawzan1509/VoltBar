@@ -12,6 +12,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
     private var accessibility: AccessibilityMonitor!
     private var sparkleUpdater: SparkleUpdater!
     private var history: HistoryStore!
+    private var historyCache: HistoryWindowCache!
     private var healthLog: HealthLogStore!
     private var adapterProfiles: AdapterProfileStore!
     private var webhooks: WebhookManager!
@@ -89,6 +90,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         accessibility = AccessibilityMonitor()
         sparkleUpdater = SparkleUpdater()
         history = HistoryStore()
+        historyCache = HistoryWindowCache()
         healthLog = HealthLogStore()
         adapterProfiles = AdapterProfileStore()
         webhooks = WebhookManager()
@@ -264,6 +266,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         ) { [weak self] snap in
             guard let self else { return }
             self.history.record(snap, settings: self.settings)
+            self.history.compactHistoryIfNeeded(isPluggedIn: snap.isPluggedIn)
             self.healthLog.record(snap)
             self.adapterProfiles.record(snapshot: snap)
             self.sessionApps.updatePowerState(isPluggedIn: snap.isPluggedIn)
@@ -277,9 +280,12 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             self.evaluateUPSAlerts(snapshot: snap)
             self.evaluateThrottleAlert(snapshot: snap)
             self.evaluateStorageHelper(snapshot: snap)
+            self.companionServer?.evaluateAutoPause(isPluggedIn: snap.isPluggedIn)
             ShellPromptCache.write(snapshot: snap, settings: self.settings, keepAwakeActive: self.keepAwake.mode != .off)
             self.automationEngine.evaluate(snapshot: snap)
-            self.burnRateOverlay.update(snapshot: snap, settings: self.settings)
+            let fastOverlay = self.stressTester.isRunning || (self.abBenchmark.phase == .measuringA || self.abBenchmark.phase == .measuringB)
+            self.burnRateOverlay.update(snapshot: snap, settings: self.settings, forceFast: fastOverlay)
+            self.panelController?.updateStatusItemFromBackground(snap)
             self.pinnedActivityPill.update(snapshot: snap, keepAwake: self.keepAwake, stressTester: self.stressTester)
             if self.settings.peripheralLowBatteryAlertEnabled {
                 let passive = self.peripherals.readPassiveHIDDevices()
@@ -313,6 +319,11 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         VoltBarIntentBridge.monitor = monitor
         VoltBarIntentBridge.keepAwake = keepAwake
         VoltBarIntentBridge.settings = settings
+        VoltBarIntentBridge.onToggleBurnRatePill = { [weak self] in
+            guard let self else { return }
+            self.burnRateOverlay.toggle()
+            self.burnRateOverlay.update(snapshot: self.monitor.latestSnapshot, settings: self.settings)
+        }
 
         sleepTracker = SleepDrainTracker(
             snapshotProvider: { [weak self] in self?.monitor.snapshot ?? BatterySnapshot() },
@@ -328,6 +339,7 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             notchHUD: notchHUD,
             monitor: monitor,
             history: history,
+            historyCache: historyCache,
             healthLog: healthLog,
             adapterProfiles: adapterProfiles,
             webhooks: webhooks,
@@ -377,6 +389,8 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        monitor?.shutdown()
+        panelController?.shutdown()
         companionServer?.stop()
         appWattage?.flush()
     }

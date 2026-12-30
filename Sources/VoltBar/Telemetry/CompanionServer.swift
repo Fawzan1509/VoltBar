@@ -7,10 +7,12 @@ import Network
 /// Built purely on `Network.framework` (`NWListener`), zero third-party web server libraries.
 final class CompanionServer: ObservableObject {
     @Published private(set) var isRunning: Bool = false
+    @Published private(set) var isAutoPaused: Bool = false
     @Published private(set) var localIPAddress: String? = nil
     @Published private(set) var lastError: String? = nil
 
     private var listener: NWListener?
+    private var lastClientRequestAt: Date = Date()
     private let snapshotProvider: () -> BatterySnapshot
     private let keepAwakeProvider: () -> (mode: String, remaining: String?)
     private let settings: AppSettings
@@ -73,6 +75,24 @@ final class CompanionServer: ObservableObject {
         start()
     }
 
+    func evaluateAutoPause(isPluggedIn: Bool) {
+        guard settings.companionServerEnabled else {
+            isAutoPaused = false
+            return
+        }
+        if isPluggedIn {
+            if isAutoPaused && !isRunning {
+                isAutoPaused = false
+                start()
+            }
+            return
+        }
+        if settings.companionAutoPauseOnBattery && isRunning && Date().timeIntervalSince(lastClientRequestAt) >= 15 * 60 {
+            isAutoPaused = true
+            stop()
+        }
+    }
+
     func start() {
         stop()
         localIPAddress = Self.discoverLANIPv4()
@@ -125,6 +145,7 @@ final class CompanionServer: ObservableObject {
     }
 
     private func handle(connection: NWConnection) {
+        lastClientRequestAt = Date()
         connection.start(queue: DispatchQueue.global(qos: .utility))
         let timeoutItem = DispatchWorkItem { connection.cancel() }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 4.0, execute: timeoutItem)

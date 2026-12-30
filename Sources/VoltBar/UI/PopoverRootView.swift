@@ -39,7 +39,7 @@ struct PopoverRootView: View {
                 .padding(.bottom, 10)
 
             Divider()
-                .opacity(settings.liquidGlassEnabled ? 0.25 : 0.6)
+                .opacity((accessibility.increaseContrast || accessibility.reduceTransparency) ? 0.9 : (settings.liquidGlassEnabled ? 0.25 : 0.6))
 
             ScrollViewReader { scrollProxy in
                 ScrollView(.vertical, showsIndicators: false) {
@@ -57,7 +57,7 @@ struct PopoverRootView: View {
                             SettingsTab()
                         }
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 10)
                     .padding(.top, 12)
                     .padding(.bottom, 20)
                 }
@@ -79,14 +79,34 @@ struct PopoverRootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider()
-                .opacity(settings.liquidGlassEnabled ? 0.25 : 0.6)
+                .opacity((accessibility.increaseContrast || accessibility.reduceTransparency) ? 0.9 : (settings.liquidGlassEnabled ? 0.25 : 0.6))
 
             footer
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
         }
-        .frame(width: 356, height: 532)
-        .background(PanelShellBackground(accentTint: accent))
+        .frame(width: VoltBarMetrics.panelWidth, height: VoltBarMetrics.panelHeight)
+        .background {
+            ZStack {
+                PanelShellBackground(accentTint: accent)
+                if settings.selectedTab == .overview {
+                    AmbientStateWash(
+                        color: VoltPalette.ambientWashColor(
+                            for: monitor.snapshot,
+                            heatThresholdC: settings.heatThresholdC,
+                            colorScheme: colorScheme
+                        ),
+                        reduceTransparency: accessibility.reduceTransparency
+                    )
+                    .animation(
+                        (reduceMotion || accessibility.reduceMotion) ? nil : .easeInOut(duration: 0.45),
+                        value: monitor.snapshot.statusLabel
+                    )
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: VoltBarRadius.panel, style: .continuous))
+        }
+        .symbolRenderingMode(.hierarchical)
         .preferredColorScheme(settings.appearanceMode.colorScheme)
         .onChange(of: settings.selectedTab) { _, newTab in
             if newTab == .devices {
@@ -171,44 +191,7 @@ struct PopoverRootView: View {
                 }
             }
 
-            // Quick Liquid Glass toggle pill
-            Button {
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
-                    settings.liquidGlassEnabled.toggle()
-                }
-            } label: {
-                let hovered = uiState.hoveredControl == "hdr.glass"
-                let inner = HStack(spacing: 4) {
-                    Image(systemName: settings.liquidGlassEnabled ? "sparkles" : "square.fill")
-                        .font(.system(size: 12, weight: .medium))
-                    Text(settings.liquidGlassEnabled ? "Glass" : "Solid")
-                        .font(.system(size: 10.5, weight: .semibold))
-                }
-                .foregroundStyle(settings.liquidGlassEnabled ? Color.accentColor : Color.secondary)
-                .frame(minWidth: 56, minHeight: 26, maxHeight: 26, alignment: .center)
-                .padding(.horizontal, 8)
-                .background(
-                    settings.liquidGlassEnabled
-                        ? Color.accentColor.opacity(hovered ? 0.22 : 0.14)
-                        : (colorScheme == .dark ? Color.white.opacity(hovered ? 0.14 : 0.08) : Color.black.opacity(hovered ? 0.10 : 0.06)),
-                    in: Capsule()
-                )
-                .contentShape(Capsule())
-
-                if #available(macOS 26.0, *) {
-                    inner
-                        .glassEffect(useGlass ? .regular.interactive() : .identity, in: .capsule)
-                        .glassEffectID("hdr.glass", in: headerNamespace)
-                } else {
-                    inner
-                }
-            }
-            .buttonStyle(.plain)
-            .onHover { uiState.hoveredControl = $0 ? "hdr.glass" : (uiState.hoveredControl == "hdr.glass" ? nil : uiState.hoveredControl) }
-            .help(settings.liquidGlassEnabled ? "Switch to Solid Theme" : "Switch to Liquid Glass Theme")
-            .accessibilityLabel("Theme Style")
-            .accessibilityValue(settings.liquidGlassEnabled ? "Liquid Glass" : "Solid")
-
+            // Header intentionally holds only VoltBar identity + quiet monochrome utility icons (Pin, Refresh).
             Button(action: onTogglePin) {
                 let hovered = uiState.hoveredControl == "hdr.pin"
                 let inner = Image(systemName: uiState.isPinned ? "pin.fill" : "pin")
@@ -276,10 +259,10 @@ struct PopoverRootView: View {
                 Button {
                     guard settings.selectedTab != tab else { return }
                     Haptics.alignment()
-                    if reduceMotion {
+                    if reduceMotion || accessibility.reduceMotion {
                         settings.selectedTab = tab
                     } else {
-                        withAnimation(.snappy(duration: 0.24, extraBounce: 0.04)) {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                             settings.selectedTab = tab
                         }
                     }
@@ -356,23 +339,36 @@ struct PopoverRootView: View {
 
             Spacer()
 
-            Button {
-                NSApplication.shared.terminate(nil)
-            } label: {
-                let hovered = uiState.hoveredControl == "ftr.quit"
-                Text("Quit")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(hovered ? Color.primary : Color.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        colorScheme == .dark ? Color.white.opacity(hovered ? 0.14 : 0.07) : Color.black.opacity(hovered ? 0.10 : 0.05),
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            Menu {
+                Button("Settings") {
+                    settings.selectedTab = .settings
+                }
+                Button(settings.demoModeEnabled ? "Exit Demo Mode" : "Demo Mode (⌘⇧D)") {
+                    settings.demoModeEnabled.toggle()
+                }
+                Button("Copy Anonymized Diagnostics") {
+                    DiagnosticsExporter.copyAnonymizedMarkdown(
+                        snapshot: monitor.latestSnapshot,
+                        settings: settings,
+                        nvmeReadable: nvmeReader.info != nil
                     )
-                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                Divider()
+                Button("Quit VoltBar") {
+                    NSApplication.shared.terminate(nil)
+                }
+                .keyboardShortcut("q")
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .onHover { uiState.hoveredControl = $0 ? "ftr.quit" : (uiState.hoveredControl == "ftr.quit" ? nil : uiState.hoveredControl) }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("More actions")
+            .accessibilityLabel("More actions")
         }
     }
 
@@ -389,7 +385,7 @@ struct PopoverRootView: View {
         if let sysW = s.smcSystemPowerW, sysW >= 0.15 {
             return String(format: "%@ · %.1fW System", source, sysW)
         }
-        let cadence = settings.menuBarMode.requiresFastPolling ? "3s" : (s.isLowPowerMode ? "45s" : "30s")
+        let cadence = settings.menuBarMode.requiresFastPolling ? "3s" : (s.isLowPowerMode ? "45s" : (s.isPluggedIn ? "18s" : "25s"))
         return "\(source) · \(cadence)"
     }
 }

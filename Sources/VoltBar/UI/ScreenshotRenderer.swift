@@ -132,6 +132,8 @@ enum ScreenshotRenderer {
         }
         let careScore = BatteryCareScore(score: 92, heatMinutes: 14, deepDrops: 0, floatHours: 1.5, computedAt: now)
         let history = HistoryStore(previewSamples: histSamples, careScore: careScore)
+        let prebuilt = HistoryWindowBuilder.build(rangeHours: 24, allSamples: histSamples, sleepSessions: [], isCurrentlyPluggedIn: true)
+        let historyCache = HistoryWindowCache(previewSnapshot: prebuilt)
 
         // 35 days of health entries so Health Trend sparkline + 80% Service Horizon render cleanly
         let df = DateFormatter()
@@ -171,9 +173,7 @@ enum ScreenshotRenderer {
             AppWattageEntry(bundleID: "com.apple.dt.Xcode", appName: "Xcode", totalWattSeconds: 18 * 1800, sampleCount: 60, totalSeconds: 1800, lastSeen: now),
             AppWattageEntry(bundleID: "com.apple.Safari", appName: "Safari", totalWattSeconds: 11 * 1200, sampleCount: 40, totalSeconds: 1200, lastSeen: now)
         ])
-        let spikeExplainer = SpikeExplainer(previewExplanation: nil, previewBadges: [
-            DisplayPowerBadge(id: "hz120", label: "120Hz ProMotion", systemImage: "sparkles.tv", tooltip: "120Hz active", isWarning: false)
-        ])
+        let spikeExplainer = SpikeExplainer(previewExplanation: nil, previewBadges: [])
         let calibration = CalibrationAssistant(previewState: CalibrationProgress())
         let companionServer = CompanionServer(settings: settings, snapshotProvider: { snap }, keepAwakeProvider: { ("Off", nil) })
         let calendarNudge = CalendarNudgeManager(notchHUD: notchHUD)
@@ -279,6 +279,7 @@ enum ScreenshotRenderer {
             .environmentObject(notchHUD)
             .environmentObject(monitor)
             .environmentObject(history)
+            .environmentObject(historyCache)
             .environmentObject(healthLog)
             .environmentObject(adapterProfiles)
             .environmentObject(webhooks)
@@ -449,15 +450,6 @@ private struct ScreenshotPopoverShell<Content: View>: View {
                         .foregroundStyle(.white)
                 }
                 Spacer()
-                HStack(spacing: 4) {
-                    Image(systemName: "sparkles").font(.system(size: 10.5, weight: .semibold))
-                    Text("Glass").font(.system(size: 10.5, weight: .semibold))
-                }
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(Color.accentColor.opacity(0.18), in: Capsule())
-
                 Image(systemName: "pin")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.white.opacity(0.75))
@@ -523,12 +515,10 @@ private struct ScreenshotPopoverShell<Content: View>: View {
                         .monospacedDigit()
                 }
                 Spacer()
-                Text("Quit")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(width: 24, height: 22)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)

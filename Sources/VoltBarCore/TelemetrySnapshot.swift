@@ -1,8 +1,8 @@
 import Foundation
 
 public enum VoltBarVersion {
-    public static let marketing = "2.3.0"
-    public static let build = "16"
+    public static let marketing = "2.4.0"
+    public static let build = "17"
 }
 
 public struct UPSDeviceInfo: Codable, Identifiable, Equatable {

@@ -72,8 +72,8 @@ final class ProcessEnergyMonitor: ObservableObject {
             _ = Self.captureDelta(previous: &self.previousSample, publish: false)
 
             let t = DispatchSource.makeTimerSource(queue: self.queue)
-            // 2.0s interval with 0.4s (20%) leeway for timer coalescing
-            t.schedule(deadline: .now() + 2.0, repeating: 2.0, leeway: .milliseconds(400))
+            // 2.0s interval with 500ms (25%) leeway for timer coalescing
+            t.schedule(deadline: .now() + 2.0, repeating: 2.0, leeway: .milliseconds(500))
             t.setEventHandler { [weak self] in
                 guard let self, self.isActive() else { return }
                 guard let delta = Self.captureDelta(previous: &self.previousSample, publish: true) else {

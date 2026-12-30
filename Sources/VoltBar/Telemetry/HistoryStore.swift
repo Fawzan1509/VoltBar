@@ -4,6 +4,14 @@ final class HistoryStore: ObservableObject {
     @Published private(set) var samples: [HistorySample] = []
     @Published private(set) var careScore: BatteryCareScore? = nil
 
+    /// Bounded 24-hour in-memory ring buffer serving History -> 24h & Timeline Strip with zero disk I/O.
+    private(set) var recent24h: [HistorySample] = []
+    private let ringWindowSeconds: TimeInterval = 24 * 3600
+    private let compactionIntervalSeconds: TimeInterval = 24 * 3600
+    private let compactionKey = "vb.lastHistoryCompactionDate"
+    private var compactionInFlight = false
+    private let fileIOQueue = DispatchQueue(label: "local.voltbar.historyio", qos: .utility)
+
     private let fileURL: URL?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -11,6 +19,9 @@ final class HistoryStore: ObservableObject {
     private var lastPercent: Int?
     private var lastPlugged: Bool?
     private var lastCareScoreDayKey: String?
+    private var cachedBaselineW: Double?
+    private var cachedBaselineAt: Date = .distantPast
+    private var cachedBaselineCount: Int = -1
 
     // Incremental calibration tracker (avoids re-scanning history on every 3s tick)
     private enum CalibrationStage: Int { case idle = 0, seenFull = 1, seenLow = 2 }
@@ -21,12 +32,14 @@ final class HistoryStore: ObservableObject {
         let dir = appSupport.appendingPathComponent("VoltBar", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.fileURL = dir.appendingPathComponent("history.jsonl")
-        load()
+        loadInBackground()
     }
 
     init(previewSamples: [HistorySample], careScore: BatteryCareScore? = nil) {
         self.fileURL = nil
         self.samples = previewSamples
+        let cutoff24 = Date().addingTimeInterval(-24 * 3600)
+        self.recent24h = previewSamples.filter { $0.timestamp >= cutoff24 }
         self.careScore = careScore
         self.lastCareScoreDayKey = "preview"
     }
@@ -118,8 +131,13 @@ final class HistoryStore: ObservableObject {
         lastPlugged = snap.isPluggedIn
 
         samples.append(sample)
-        let cutoff = now.addingTimeInterval(-14 * 86400)
-        if samples.count > 4500 {
+        recent24h.append(sample)
+        let ringCutoff = now.addingTimeInterval(-ringWindowSeconds)
+        if let firstValid = recent24h.firstIndex(where: { $0.timestamp >= ringCutoff }), firstValid > 0 {
+            recent24h.removeFirst(firstValid)
+        }
+        let cutoff = now.addingTimeInterval(-30 * 86400)
+        if samples.count > 25000 {
             samples.removeAll { $0.timestamp < cutoff }
         }
         appendToDisk(sample)
@@ -128,6 +146,9 @@ final class HistoryStore: ObservableObject {
 
     func filtered(hours: Int) -> [HistorySample] {
         let cutoff = Date().addingTimeInterval(TimeInterval(-hours * 3600))
+        if hours <= 24 && !recent24h.isEmpty {
+            return recent24h.filter { $0.timestamp >= cutoff }
+        }
         return samples.filter { $0.timestamp >= cutoff }
     }
 
@@ -157,12 +178,20 @@ final class HistoryStore: ObservableObject {
         return result
     }
 
-    /// Rolling 7-day median discharge wattage (excludes plugged-in & sleep gaps > 12 min).
+    /// Rolling 7-day median discharge wattage (cached for 60s; excludes plugged-in & sleep gaps > 12 min).
     /// Requires >= 2 hours of historical unplugged data.
     var baselineDischargeW: Double? {
+        if samples.count == cachedBaselineCount && Date().timeIntervalSince(cachedBaselineAt) < 60.0 {
+            return cachedBaselineW
+        }
         let cutoff = Date().addingTimeInterval(-7 * 86400)
         let unplugged = samples.filter { !$0.isPluggedIn && $0.timestamp >= cutoff }
-        guard unplugged.count >= 2 else { return nil }
+        guard unplugged.count >= 2 else {
+            cachedBaselineW = nil
+            cachedBaselineAt = Date()
+            cachedBaselineCount = samples.count
+            return nil
+        }
 
         var awakeSeconds: TimeInterval = 0
         var drawValues: [Double] = []
@@ -180,13 +209,21 @@ final class HistoryStore: ObservableObject {
             }
         }
 
-        guard awakeSeconds >= 7200, !drawValues.isEmpty else { return nil }
+        guard awakeSeconds >= 7200, !drawValues.isEmpty else {
+            cachedBaselineW = nil
+            cachedBaselineAt = Date()
+            cachedBaselineCount = samples.count
+            return nil
+        }
         drawValues.sort()
         let mid = drawValues.count / 2
-        if drawValues.count % 2 == 0 {
-            return (drawValues[mid - 1] + drawValues[mid]) / 2.0
-        }
-        return drawValues[mid]
+        let result = drawValues.count % 2 == 0
+            ? (drawValues[mid - 1] + drawValues[mid]) / 2.0
+            : drawValues[mid]
+        cachedBaselineW = result
+        cachedBaselineAt = Date()
+        cachedBaselineCount = samples.count
+        return result
     }
 
     /// Average discharge wattage over the last 15 minutes while unplugged.
@@ -295,11 +332,14 @@ final class HistoryStore: ObservableObject {
 
     func clearAll() {
         samples.removeAll()
+        recent24h.removeAll()
         careScore = nil
         lastSampleDate = nil
         lastPercent = nil
         lastPlugged = nil
         lastCareScoreDayKey = nil
+        cachedBaselineW = nil
+        cachedBaselineCount = -1
         calStage = .idle
         if let fileURL {
             try? FileManager.default.removeItem(at: fileURL)
@@ -337,54 +377,236 @@ final class HistoryStore: ObservableObject {
         }
     }
 
-    private func load() {
-        guard let fileURL, let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
-        let cutoff = Date().addingTimeInterval(-14 * 86400)
-        var loaded: [HistorySample] = []
-        for line in raw.split(separator: "\n") {
-            guard let data = line.data(using: .utf8),
-                  let item = try? decoder.decode(HistorySample.self, from: data),
-                  item.timestamp >= cutoff else { continue }
-            loaded.append(item)
+    private func loadInBackground() {
+        guard let fileURL else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
+            let cutoff = Date().addingTimeInterval(-30 * 86400)
+            let bgDecoder = JSONDecoder()
+            var loaded: [HistorySample] = []
+            loaded.reserveCapacity(1024)
+            for line in raw.split(separator: "\n") {
+                guard let data = line.data(using: .utf8),
+                      let item = try? bgDecoder.decode(HistorySample.self, from: data),
+                      item.timestamp >= cutoff else { continue }
+                loaded.append(item)
+            }
+            loaded.sort { $0.timestamp < $1.timestamp }
+
+            var stage: CalibrationStage = .idle
+            var latestCal: Date? = nil
+            for s in loaded {
+                switch stage {
+                case .idle: if s.percent >= 98 { stage = .seenFull }
+                case .seenFull: if s.percent <= 15 { stage = .seenLow }
+                case .seenLow:
+                    if s.percent >= 98 {
+                        stage = .seenFull
+                        latestCal = s.timestamp
+                    }
+                }
+            }
+            if let latestCal {
+                let existing = UserDefaults.standard.double(forKey: "vb.lastCalibrationTimestamp")
+                if latestCal.timeIntervalSince1970 > existing {
+                    UserDefaults.standard.set(latestCal.timeIntervalSince1970, forKey: "vb.lastCalibrationTimestamp")
+                }
+            }
+
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.samples = loaded
+                let cutoff24 = Date().addingTimeInterval(-self.ringWindowSeconds)
+                self.recent24h = loaded.filter { $0.timestamp >= cutoff24 }
+                self.calStage = stage
+                if let last = loaded.last {
+                    self.lastSampleDate = last.timestamp
+                    self.lastPercent = last.percent
+                    self.lastPlugged = last.isPluggedIn
+                }
+                self.compactHistoryIfNeeded(isPluggedIn: loaded.last?.isPluggedIn ?? false)
+            }
         }
-        loaded.sort { $0.timestamp < $1.timestamp }
-        samples = loaded
-        if let last = loaded.last {
-            lastSampleDate = last.timestamp
-            lastPercent = last.percent
-            lastPlugged = last.isPluggedIn
+    }
+
+    /// Runs at most once every 24h in background utility priority (prefers AC).
+    /// Preserves full resolution for the last 7 days; compacts older samples into 15-minute avg/min/max buckets
+    /// and atomically swaps via `replaceItemAt` after validating the written temp file.
+    func compactHistoryIfNeeded(isPluggedIn: Bool) {
+        guard let fileURL, !compactionInFlight else { return }
+        let lastRun = UserDefaults.standard.double(forKey: compactionKey)
+        let nowTs = Date().timeIntervalSince1970
+        if lastRun > 0 && (nowTs - lastRun) < compactionIntervalSeconds {
+            return
         }
-        // One-time scan on launch to detect most recent calibration cycle
-        var latestCal: Date? = nil
-        for s in loaded {
-            switch calStage {
-            case .idle: if s.percent >= 98 { calStage = .seenFull }
-            case .seenFull: if s.percent <= 15 { calStage = .seenLow }
-            case .seenLow:
-                if s.percent >= 98 {
-                    calStage = .seenFull
-                    latestCal = s.timestamp
+        // If we've never run before, allow running on launch; afterwards prefer AC if available.
+        if lastRun > 0 && !isPluggedIn && (nowTs - lastRun) < (compactionIntervalSeconds * 2) {
+            return
+        }
+
+        compactionInFlight = true
+        Task.detached(priority: .utility) { [weak self] in
+            let didCompact = Self.performAtomicCompaction(fileURL: fileURL)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.compactionInFlight = false
+                if didCompact {
+                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: self.compactionKey)
                 }
             }
         }
-        if let latestCal {
-            let existing = UserDefaults.standard.double(forKey: "vb.lastCalibrationTimestamp")
-            if latestCal.timeIntervalSince1970 > existing {
-                UserDefaults.standard.set(latestCal.timeIntervalSince1970, forKey: "vb.lastCalibrationTimestamp")
+    }
+
+    /// Pure compaction helper (also suitable for verification tests):
+    /// keeps rows >= `recentCutoff` verbatim, buckets older rows into 15-minute avg/min/max samples.
+    static func compactSamples(_ input: [HistorySample], now: Date = Date()) -> [HistorySample] {
+        let sevenDayCutoff = now.addingTimeInterval(-7 * 86400)
+        var oldRows: [HistorySample] = []
+        var recentRows: [HistorySample] = []
+        oldRows.reserveCapacity(input.count / 2)
+        recentRows.reserveCapacity(input.count / 2)
+
+        for s in input {
+            if s.timestamp >= sevenDayCutoff {
+                recentRows.append(s)
+            } else {
+                oldRows.append(s)
             }
+        }
+
+        guard !oldRows.isEmpty else {
+            return input.sorted { $0.timestamp < $1.timestamp }
+        }
+
+        let bucketSeconds: TimeInterval = 15 * 60
+        var buckets: [Int64: [HistorySample]] = [:]
+        for s in oldRows {
+            let key = Int64(floor(s.timestamp.timeIntervalSince1970 / bucketSeconds))
+            buckets[key, default: []].append(s)
+        }
+
+        var compactedOld: [HistorySample] = []
+        compactedOld.reserveCapacity(buckets.count)
+        for key in buckets.keys.sorted() {
+            guard let group = buckets[key], !group.isEmpty else { continue }
+            if group.count == 1, let single = group.first {
+                compactedOld.append(single)
+                continue
+            }
+            let sorted = group.sorted { $0.timestamp < $1.timestamp }
+            let last = sorted.last!
+            let totalWeight = sorted.reduce(0) { $0 + max(1, $1.bucketSamples ?? 1) }
+
+            let pctMin = sorted.map { $0.minPercent ?? $0.percent }.min() ?? last.percent
+            let pctMax = sorted.map { $0.maxPercent ?? $0.percent }.max() ?? last.percent
+            let pctAvg = Int((sorted.reduce(0.0) { $0 + Double($1.percent) * Double(max(1, $1.bucketSamples ?? 1)) } / Double(totalWeight)).rounded())
+
+            let wMin = sorted.map { $0.minPowerW ?? $0.powerW }.min() ?? last.powerW
+            let wMax = sorted.map { $0.maxPowerW ?? $0.powerW }.max() ?? last.powerW
+            let wAvg = sorted.reduce(0.0) { $0 + $1.powerW * Double(max(1, $1.bucketSamples ?? 1)) } / Double(totalWeight)
+
+            let temps = sorted.compactMap { s -> (Double, Double, Double, Int)? in
+                guard let t = s.temperatureC else { return nil }
+                return (t, s.minTempC ?? t, s.maxTempC ?? t, max(1, s.bucketSamples ?? 1))
+            }
+            let tWeight = temps.reduce(0) { $0 + $1.3 }
+            let tAvg = tWeight > 0 ? temps.reduce(0.0) { $0 + $1.0 * Double($1.3) } / Double(tWeight) : nil
+            let tMin = temps.map(\.1).min()
+            let tMax = temps.map(\.2).max()
+
+            let bucketDate = Date(timeIntervalSince1970: (Double(key) + 0.5) * bucketSeconds)
+            compactedOld.append(HistorySample(
+                id: last.id,
+                timestamp: bucketDate,
+                percent: pctAvg,
+                isPluggedIn: last.isPluggedIn,
+                isCharging: sorted.contains(where: \.isCharging),
+                powerW: (wAvg * 100.0).rounded() / 100.0,
+                temperatureC: tAvg.map { ($0 * 10.0).rounded() / 10.0 },
+                healthPercent: last.healthPercent,
+                minPercent: pctMin,
+                maxPercent: pctMax,
+                minPowerW: (wMin * 100.0).rounded() / 100.0,
+                maxPowerW: (wMax * 100.0).rounded() / 100.0,
+                minTempC: tMin.map { ($0 * 10.0).rounded() / 10.0 },
+                maxTempC: tMax.map { ($0 * 10.0).rounded() / 10.0 },
+                bucketSamples: totalWeight
+            ))
+        }
+
+        recentRows.sort { $0.timestamp < $1.timestamp }
+        return compactedOld + recentRows
+    }
+
+    private static func performAtomicCompaction(fileURL: URL) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: fileURL.path),
+              let raw = try? String(contentsOf: fileURL, encoding: .utf8) else {
+            return true // Nothing to compact yet
+        }
+
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        var parsed: [HistorySample] = []
+        for line in raw.split(separator: "\n") {
+            guard let data = line.data(using: .utf8),
+                  let item = try? decoder.decode(HistorySample.self, from: data) else { continue }
+            parsed.append(item)
+        }
+        guard !parsed.isEmpty else { return true }
+
+        let compacted = compactSamples(parsed)
+        guard compacted.count < parsed.count else {
+            // Already compact (or all samples within 7 days) — skip rewrite.
+            return true
+        }
+
+        var outData = Data()
+        outData.reserveCapacity(compacted.count * 120)
+        for item in compacted {
+            guard var line = try? encoder.encode(item) else { return false }
+            line.append(0x0A)
+            outData.append(line)
+        }
+
+        let tmpURL = fileURL.deletingLastPathComponent().appendingPathComponent("history.jsonl.tmp")
+        do {
+            try outData.write(to: tmpURL, options: .atomic)
+            // Validate temp file before atomic swap.
+            let verifyStr = try String(contentsOf: tmpURL, encoding: .utf8)
+            var verifiedCount = 0
+            for line in verifyStr.split(separator: "\n") {
+                guard let d = line.data(using: .utf8),
+                      (try? decoder.decode(HistorySample.self, from: d)) != nil else {
+                    try? fm.removeItem(at: tmpURL)
+                    return false
+                }
+                verifiedCount += 1
+            }
+            guard verifiedCount == compacted.count, verifiedCount > 0 else {
+                try? fm.removeItem(at: tmpURL)
+                return false
+            }
+            _ = try fm.replaceItemAt(fileURL, withItemAt: tmpURL, backupItemName: nil, options: .usingNewMetadataOnly)
+            return true
+        } catch {
+            try? fm.removeItem(at: tmpURL)
+            return false
         }
     }
 
     private func appendToDisk(_ sample: HistorySample) {
         guard let fileURL, var data = try? encoder.encode(sample) else { return }
         data.append(0x0A)
-        if FileManager.default.fileExists(atPath: fileURL.path),
-           let handle = try? FileHandle(forWritingTo: fileURL) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
-        } else {
-            try? data.write(to: fileURL)
+        fileIOQueue.async {
+            if FileManager.default.fileExists(atPath: fileURL.path),
+               let handle = try? FileHandle(forWritingTo: fileURL) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+            } else {
+                try? data.write(to: fileURL)
+            }
         }
     }
 }

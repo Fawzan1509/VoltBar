@@ -27,11 +27,14 @@ struct DisplayPowerBadge: Identifiable, Equatable {
 final class SpikeExplainer: ObservableObject {
     @Published private(set) var activeExplanation: SpikeExplanation? = nil
     @Published private(set) var displayBadges: [DisplayPowerBadge] = []
+    @Published private(set) var hasProMotion120Hz: Bool = false
 
     private var ewmaBaselineW: Double?
     private var consecutiveSpikeTicks = 0
     private var dismissedAt: Date? = nil
     private var screenObserver: NSObjectProtocol?
+    private var lastPluggedIn: Bool = false
+    private var lastHybridDrain: Bool = false
 
     init() {
         refreshDisplayBadges()
@@ -40,7 +43,8 @@ final class SpikeExplainer: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.refreshDisplayBadges()
+            guard let self else { return }
+            self.refreshDisplayBadges(isPluggedIn: self.lastPluggedIn, isHybridDrain: self.lastHybridDrain)
         }
     }
 
@@ -60,27 +64,27 @@ final class SpikeExplainer: ObservableObject {
         dismissedAt = Date()
     }
 
-    func refreshDisplayBadges(isPluggedIn: Bool = false) {
+    func refreshDisplayBadges(isPluggedIn: Bool = false, isHybridDrain: Bool = false) {
+        lastPluggedIn = isPluggedIn
+        lastHybridDrain = isHybridDrain
         let screens = NSScreen.screens
+        hasProMotion120Hz = screens.contains(where: { $0.maximumFramesPerSecond >= 120 })
+
+        // Hide Overview Display Impact pills while plugged in unless Hybrid Drain is actively occurring.
+        guard !isPluggedIn || isHybridDrain else {
+            displayBadges = []
+            return
+        }
+
         var badges: [DisplayPowerBadge] = []
 
-        if screens.contains(where: { $0.maximumExtendedDynamicRangeColorComponentValue > 1.05 }) {
+        if screens.contains(where: { $0.maximumExtendedDynamicRangeColorComponentValue > 1.15 }) {
             badges.append(DisplayPowerBadge(
                 id: "hdr",
                 label: "XDR / HDR Active",
                 systemImage: "sun.max.fill",
                 tooltip: "HDR/XDR peak brightness can add roughly +3W to +8W on built-in Liquid Retina XDR displays.",
                 isWarning: true
-            ))
-        }
-
-        if screens.contains(where: { $0.maximumFramesPerSecond >= 120 }) {
-            badges.append(DisplayPowerBadge(
-                id: "hz120",
-                label: "120Hz ProMotion",
-                systemImage: "sparkles.tv",
-                tooltip: "120Hz variable refresh increases GPU & display draw during scrolling, video, and animations (~1–3W).",
-                isWarning: false
             ))
         }
 
@@ -98,7 +102,7 @@ final class SpikeExplainer: ObservableObject {
     }
 
     func evaluate(snapshot: BatterySnapshot) {
-        refreshDisplayBadges(isPluggedIn: snapshot.isPluggedIn)
+        refreshDisplayBadges(isPluggedIn: snapshot.isPluggedIn, isHybridDrain: snapshot.isHybridDrain)
         let currentW = snapshot.smcSystemPowerW ?? (snapshot.batteryPowerW < -0.15 ? abs(snapshot.batteryPowerW) : 0)
         guard currentW >= 1.0 && currentW <= 200.0 else { return }
 
@@ -131,7 +135,7 @@ final class SpikeExplainer: ObservableObject {
         let appName = NSWorkspace.shared.frontmostApplication?.localizedName ?? "System"
         let micActive = Self.isAnyInputMicrophoneRunning()
         let camActive = Self.isAnyCameraRunning()
-        let hdrActive = NSScreen.screens.contains { $0.maximumExtendedDynamicRangeColorComponentValue > 1.05 }
+        let hdrActive = NSScreen.screens.contains { $0.maximumExtendedDynamicRangeColorComponentValue > 1.15 }
 
         var reasons: [String] = []
         if camActive && micActive {

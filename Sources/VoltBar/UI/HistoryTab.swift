@@ -4,49 +4,271 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VoltBarCore
 
-private struct PluggedSpan: Identifiable {
-    var id: Date { start }
-    var start: Date
-    var end: Date
+/// Isolated hover/scrub observable state so 1-pixel mouse motion never invalidates the static Chart view.
+private final class HistoryScrubState: ObservableObject {
+    @Published var point: HistoryChartPoint? = nil
+    @Published var normalizedX: CGFloat? = nil
+    var lastPointIndex: Int? = nil
+
+    func clear() {
+        if point != nil { point = nil }
+        if normalizedX != nil { normalizedX = nil }
+        lastPointIndex = nil
+    }
 }
 
-private struct PowerSegment: Identifiable {
-    var id: Int
-    var state: BatterySampleState
-    var points: [PowerSegmentPoint]
-}
+/// Pure value-type Swift Charts surface — completely decoupled from `BatteryMonitor`, `HistoryStore`,
+/// and hover state. Uses `.equatable()` and disables implicit path-vertex animations.
+private struct HistoryChartSurface: View, Equatable {
+    let chartPoints: [HistoryChartPoint]
+    let powerSegments: [CachedPowerSegment]
+    let pluggedSpans: [CachedPluggedSpan]
+    let yDomain: ClosedRange<Double>
+    let metric: HistoryMetric
+    let tempUnit: TempUnit
+    let rangeHours: Int
+    let colorScheme: ColorScheme
 
-private struct PowerSegmentPoint: Identifiable {
-    var id: String { "\(segmentID)-\(sampleID.uuidString)" }
-    var sampleID: UUID
-    var segmentID: Int
-    var timestamp: Date
-    var value: Double
-    var state: BatterySampleState
-}
-
-private struct PowerSourceSplit {
-    var batterySeconds: TimeInterval
-    var acSeconds: TimeInterval
-
-    var totalSeconds: TimeInterval { batterySeconds + acSeconds }
-    var batteryFraction: CGFloat {
-        totalSeconds > 0 ? CGFloat(batterySeconds / totalSeconds) : 0
+    private var metricColor: Color {
+        switch metric {
+        case .charge: return .green
+        case .power: return .blue
+        case .temp: return .orange
+        }
     }
 
-    static func format(_ seconds: TimeInterval) -> String {
-        let mins = Int((seconds / 60.0).rounded())
-        let h = mins / 60
-        let m = mins % 60
-        if h > 0 && m > 0 { return "\(h)h \(m)m" }
-        if h > 0 { return "\(h)h" }
-        return "\(m)m"
+    private func color(for state: BatterySampleState) -> Color {
+        switch state {
+        case .charging: return .green
+        case .onHold: return VoltPalette.onHoldAmber
+        case .discharging: return .blue
+        case .deficit: return .red
+        }
+    }
+
+    private func yAxisText(_ v: Double) -> String {
+        switch metric {
+        case .charge: return "\(Int(v.rounded()))%"
+        case .power: return HistoryWindowBuilder.formatSignedWatts(v).replacingOccurrences(of: ".0W", with: "W")
+        case .temp: return String(format: "%.0f%@", v, tempUnit.title)
+        }
+    }
+
+    var body: some View {
+        Chart {
+            ForEach(pluggedSpans) { span in
+                RectangleMark(
+                    xStart: .value("Start", span.start),
+                    xEnd: .value("End", span.end),
+                    yStart: .value("Min", yDomain.lowerBound),
+                    yEnd: .value("Max", yDomain.upperBound)
+                )
+                .foregroundStyle(Color.green.opacity(colorScheme == .dark ? 0.10 : 0.07))
+            }
+
+            if metric == .power {
+                RuleMark(y: .value("Zero", 0.0))
+                    .foregroundStyle(Color.primary.opacity(0.35))
+                    .lineStyle(StrokeStyle(lineWidth: 0.9, dash: [3, 3]))
+
+                ForEach(powerSegments) { seg in
+                    let segColor = color(for: seg.state)
+                    let isPositive = seg.state == .charging || seg.state == .onHold
+                    ForEach(seg.points) { pt in
+                        AreaMark(
+                            x: .value("Time", pt.timestamp),
+                            yStart: .value("Base", 0.0),
+                            yEnd: .value("Value", pt.value),
+                            series: .value("Segment", seg.id)
+                        )
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [segColor.opacity(0.24), segColor.opacity(0.03)],
+                                startPoint: isPositive ? .top : .bottom,
+                                endPoint: isPositive ? .bottom : .top
+                            )
+                        )
+                        LineMark(
+                            x: .value("Time", pt.timestamp),
+                            y: .value("Value", pt.value),
+                            series: .value("Segment", seg.id)
+                        )
+                        .foregroundStyle(segColor)
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                    }
+                }
+            } else {
+                ForEach(chartPoints) { pt in
+                    let valueOpt: Double? = metric == .charge
+                        ? Double(pt.percent)
+                        : pt.temperatureC.map { tempUnit.value($0) }
+                    if let val = valueOpt {
+                        AreaMark(
+                            x: .value("Time", pt.timestamp),
+                            yStart: .value("Base", yDomain.lowerBound),
+                            yEnd: .value("Value", val)
+                        )
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [metricColor.opacity(0.28), metricColor.opacity(0.02)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        LineMark(
+                            x: .value("Time", pt.timestamp),
+                            y: .value("Value", val)
+                        )
+                        .foregroundStyle(metricColor)
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                        .interpolationMethod(.catmullRom)
+                    }
+                }
+            }
+        }
+        .chartYScale(domain: yDomain)
+        .chartYAxis {
+            AxisMarks(position: .leading) { value in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
+                AxisValueLabel {
+                    if let v = value.as(Double.self) {
+                        Text(yAxisText(v))
+                            .font(.system(size: 8.5).monospacedDigit())
+                    }
+                }
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) {
+                if rangeHours <= 24 {
+                    AxisValueLabel(format: .dateTime.hour().minute())
+                        .font(.system(size: 8.5).monospacedDigit())
+                } else {
+                    AxisValueLabel(format: .dateTime.weekday(.abbreviated).day())
+                        .font(.system(size: 8.5).monospacedDigit())
+                }
+            }
+        }
+        .transaction { $0.animation = nil }
+    }
+}
+
+/// Lightweight sibling overlay rendering ONLY the vertical hairline + callout header during hover/drag.
+private struct HistoryScrubHeaderView: View {
+    @ObservedObject var scrub: HistoryScrubState
+    var metric: HistoryMetric
+    var tempUnit: TempUnit
+    var rangeHours: Int
+    var headerLabel: String
+
+    var body: some View {
+        HStack {
+            if let s = scrub.point {
+                let timeStr = rangeHours <= 24
+                    ? s.timestamp.formatted(.dateTime.hour().minute())
+                    : s.timestamp.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+                let optionHeld = NSEvent.modifierFlags.contains(.option)
+                let wFormatted = HistoryWindowBuilder.formatSignedWatts(s.powerW)
+
+                HStack(spacing: 4) {
+                    Text(timeStr)
+                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    if optionHeld {
+                        let tempStr = s.temperatureC.map { " · \(tempUnit.format($0, decimals: 1))" } ?? ""
+                        Text("· \(s.percent)% · \(wFormatted)\(tempStr)")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    } else {
+                        switch metric {
+                        case .charge:
+                            HStack(spacing: 3) {
+                                Text("· \(s.percent)%")
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                if s.isCharging {
+                                    Image(systemName: "bolt.fill")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .foregroundStyle(.green)
+                                }
+                            }
+                        case .power:
+                            switch s.state {
+                            case .charging:
+                                Text("· \(wFormatted) (Charging)")
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.green)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            case .deficit:
+                                Text("· \(wFormatted) (Deficit)")
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.red)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            case .discharging:
+                                Text("· \(wFormatted)")
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.blue)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            case .onHold:
+                                Text("· \(wFormatted)")
+                                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(VoltPalette.onHoldAmber)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                        case .temp:
+                            let txt = s.temperatureC.map { tempUnit.format($0, decimals: 1) } ?? "—"
+                            Text("· \(txt)")
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            } else {
+                Text(headerLabel)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color.green.opacity(0.22))
+                        .frame(width: 8, height: 8)
+                    Text("Plugged in")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .frame(height: 18)
+    }
+}
+
+private struct HistoryScrubRuleOverlay: View {
+    @ObservedObject var scrub: HistoryScrubState
+
+    var body: some View {
+        GeometryReader { geo in
+            if let nx = scrub.normalizedX, nx >= 0, nx <= 1 {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.42))
+                    .frame(width: 1, height: max(0, geo.size.height - 20))
+                    .offset(x: nx * geo.size.width)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
 struct HistoryTab: View {
     @EnvironmentObject private var history: HistoryStore
-    @EnvironmentObject private var monitor: BatteryMonitor
+    @EnvironmentObject private var historyCache: HistoryWindowCache
     @EnvironmentObject private var sleepTracker: SleepDrainTracker
     @EnvironmentObject private var appWattage: AppWattageTracker
     @EnvironmentObject private var chargingJournal: ChargingJournalStore
@@ -58,86 +280,33 @@ struct HistoryTab: View {
     @Namespace private var rangeNamespace
     @Namespace private var metricNamespace
 
-    private var unplugSummary: UnpluggedSessionSummary? {
-        guard settings.historyRangeHours == -1 else { return nil }
-        return history.sinceLastUnplug(
-            isCurrentlyPluggedIn: monitor.snapshot.isPluggedIn,
-            sleepSessions: sleepTracker.sessions
-        )
-    }
+    @ObservedObject private var scrubState = HistoryScrubState()
 
-    private var samples: [HistorySample] {
-        if settings.historyRangeHours == -1 {
-            return unplugSummary?.samples ?? []
-        }
-        return history.filtered(hours: settings.historyRangeHours)
-    }
+    private var window: HistoryWindowSnapshot { historyCache.snapshot }
 
-    private var drainInsight: DrainInsight? {
-        history.drainInsight(
-            isPluggedIn: monitor.snapshot.isPluggedIn,
-            livePowerW: monitor.snapshot.batteryPowerW
-        )
-    }
-
-    private var scrubbedSample: HistorySample? {
-        guard let id = uiState.scrubbedSampleID else { return nil }
-        return samples.first(where: { $0.id == id })
-    }
-
-    private var pluggedSpans: [PluggedSpan] {
-        var spans: [PluggedSpan] = []
-        var openStart: Date? = nil
-        for s in samples {
-            if s.isPluggedIn {
-                if openStart == nil { openStart = s.timestamp }
-            } else if let start = openStart {
-                spans.append(PluggedSpan(start: start, end: s.timestamp))
-                openStart = nil
-            }
-        }
-        if let start = openStart, let last = samples.last {
-            spans.append(PluggedSpan(start: start, end: last.timestamp))
-        }
-        return spans
-    }
-
-    /// Computes total awake time on battery vs AC, ignoring large sleep gaps (> 15 min).
-    private var sourceSplit: PowerSourceSplit {
-        var batt: TimeInterval = 0
-        var ac: TimeInterval = 0
-        let maxGap: TimeInterval = 900 // 15 min sleep-gap cutoff
-        guard samples.count >= 2 else { return PowerSourceSplit(batterySeconds: 0, acSeconds: 0) }
-        for i in 1..<samples.count {
-            let prev = samples[i - 1]
-            let cur = samples[i]
-            let dt = cur.timestamp.timeIntervalSince(prev.timestamp)
-            guard dt > 0, dt <= maxGap else { continue }
-            if prev.isPluggedIn {
-                ac += dt
-            } else {
-                batt += dt
-            }
-        }
-        return PowerSourceSplit(batterySeconds: batt, acSeconds: ac)
-    }
-
-    private var metricColor: Color {
+    private var chartHeaderLabel: String {
         switch uiState.historyMetric {
-        case .charge: return .green
-        case .power: return .blue
-        case .temp: return .orange
+        case .charge: return "Charge Level (%)"
+        case .power: return "Battery Power (W)"
+        case .temp: return "Temperature (\(settings.tempUnit.title))"
+        }
+    }
+
+    private var activeYDomain: ClosedRange<Double> {
+        switch uiState.historyMetric {
+        case .charge: return window.chargeDomain
+        case .power: return window.powerDomain
+        case .temp:
+            let lo = settings.tempUnit.value(window.tempDomainC.lowerBound)
+            let hi = settings.tempUnit.value(window.tempDomainC.upperBound)
+            return lo...max(lo + 5.0, hi)
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            if let insight = drainInsight {
-                insightBanner(insight)
-            }
-
-            if history.filtered(hours: 24).count >= 2 {
-                timeline24hStrip
+        LazyVStack(alignment: .leading, spacing: 11) {
+            if !window.timeline24hSegments.isEmpty {
+                timeline24hStrip(window.timeline24hSegments)
             }
 
             HStack(spacing: 6) {
@@ -145,17 +314,18 @@ struct HistoryTab: View {
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 pillSwitcher(
-                    items: [(1, "1h"), (6, "6h"), (24, "24h"), (24 * 7, "7d"), (-1, "Unplug")],
+                    items: [(1, "1h"), (6, "6h"), (24, "24h"), (24 * 7, "7d"), (24 * 30, "30d"), (-1, "Unplug")],
                     selected: settings.historyRangeHours,
                     idPrefix: "hrng"
                 ) { newVal in
                     settings.historyRangeHours = newVal
-                    uiState.scrubbedSampleID = nil
+                    scrubState.clear()
+                    requestWindow(rangeHours: newVal, force: true)
                 }
-                .frame(width: 214)
+                .fixedSize(horizontal: true, vertical: false)
             }
 
-            if let summary = unplugSummary, summary.isCompleted {
+            if let summary = window.unplugSummary, summary.isCompleted {
                 HStack(spacing: 5) {
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.system(size: 10))
@@ -167,95 +337,89 @@ struct HistoryTab: View {
                 .padding(.horizontal, 2)
             }
 
-            // Multi-metric picker
             pillSwitcher(
                 items: HistoryMetric.allCases.map { ($0, $0.title) },
                 selected: uiState.historyMetric,
                 idPrefix: "hmet"
             ) { newVal in
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    uiState.historyMetric = newVal
-                }
+                scrubState.clear()
+                uiState.historyMetric = newVal
             }
 
             VoltCard(cornerRadius: 14, padding: 12) {
-                if samples.count < 2 {
+                if window.chartPoints.count < 2 {
                     VStack(spacing: 8) {
-                        ZStack {
-                            VStack(spacing: 24) {
-                                ForEach(0..<4, id: \.self) { _ in
-                                    Rectangle()
-                                        .fill(Color.primary.opacity(0.08))
-                                        .frame(height: 1)
-                                }
-                            }
-                            VStack(spacing: 6) {
-                                Image(systemName: "chart.xyaxis.line")
-                                    .font(.system(size: 22))
-                                    .foregroundStyle(.secondary)
-                                Text("Collecting samples…")
-                                    .font(.system(size: 12, weight: .semibold))
-                                Text("Logging started — your trend will appear after 2 samples.")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .padding(.horizontal, 14)
+                        if historyCache.isLoading {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Loading history…")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            CalmEmptyState(
+                                symbol: "chart.xyaxis.line",
+                                caption: "Collecting samples — trend appears after 2 readings."
+                            )
+                            .padding(.vertical, 6)
                         }
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 164)
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            if let s = scrubbedSample {
-                                scrubCallout(s)
-                            } else {
-                                Text(chartHeaderLabel)
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                HStack(spacing: 4) {
-                                    RoundedRectangle(cornerRadius: 2)
-                                        .fill(Color.green.opacity(0.22))
-                                        .frame(width: 8, height: 8)
-                                    Text("Plugged in")
-                                        .font(.system(size: 9.5))
-                                        .foregroundStyle(.tertiary)
-                                }
-                            }
-                        }
-                        .frame(height: 18)
+                        HistoryScrubHeaderView(
+                            scrub: scrubState,
+                            metric: uiState.historyMetric,
+                            tempUnit: settings.tempUnit,
+                            rangeHours: settings.historyRangeHours,
+                            headerLabel: chartHeaderLabel
+                        )
 
-                        chartView
+                        ZStack {
+                            HistoryChartSurface(
+                                chartPoints: window.chartPoints,
+                                powerSegments: window.powerSegments,
+                                pluggedSpans: window.pluggedSpans,
+                                yDomain: activeYDomain,
+                                metric: uiState.historyMetric,
+                                tempUnit: settings.tempUnit,
+                                rangeHours: settings.historyRangeHours,
+                                colorScheme: colorScheme
+                            )
+                            .equatable()
                             .frame(height: 146)
-                            .padding(.trailing, 8)
+
+                            HistoryScrubRuleOverlay(scrub: scrubState)
+                                .padding(.leading, 32)
+                                .frame(height: 146)
+
+                            scrubHitTarget
+                                .padding(.leading, 32)
+                                .frame(height: 146)
+                        }
+                        .padding(.trailing, 8)
 
                         if uiState.historyMetric == .power {
                             powerLegendRow
                         }
                     }
                     .contextMenu {
-                        Button("Copy Chart as PNG") {
-                            copyChartPNG()
-                        }
-                        Button("Export Visible Range as CSV…") {
-                            exportVisibleCSV()
-                        }
+                        Button("Copy Chart as PNG") { copyChartPNG() }
+                        Button("Export Visible Range as CSV…") { exportVisibleCSV() }
                     }
                 }
             }
 
-            if let summary = unplugSummary {
+            if let summary = window.unplugSummary {
                 unplugSummaryStrip(summary)
             }
 
-            if !samples.isEmpty {
+            if window.rawSamples.count > 0 {
                 summaryRow
             }
 
-            if sourceSplit.totalSeconds >= 60 {
-                sourceSplitBar(sourceSplit)
+            if window.sourceSplit.totalSeconds >= 60 {
+                sourceSplitBar(window.sourceSplit)
             }
 
             if let lastSleep = sleepTracker.lastSession {
@@ -270,8 +434,9 @@ struct HistoryTab: View {
                 energyCostCard
             }
 
-            if !appWattage.leaderboard(limit: 6, minMinutes: 5.0).isEmpty {
-                wattsPerAppCard
+            let wattageRows = appWattage.leaderboard(limit: 6, minMinutes: 5.0)
+            if !wattageRows.isEmpty {
+                wattsPerAppCard(wattageRows)
             }
 
             VoltCard(cornerRadius: 13, padding: 11) {
@@ -303,67 +468,71 @@ struct HistoryTab: View {
                 }
             }
         }
-    }
-
-    private var chartHeaderLabel: String {
-        switch uiState.historyMetric {
-        case .charge: return "Charge Level (%)"
-        case .power: return "Battery Power (W)"
-        case .temp: return "Temperature (\(settings.tempUnit.title))"
-        }
-    }
-
-    /// Normalizes legacy unsigned unplugged entries (power_w > 0 while on battery) without mutating disk logs.
-    private func signedPowerW(for sample: HistorySample) -> Double {
-        let w = sample.powerW
-        if abs(w) < 0.15 { return 0.0 }
-        if !sample.isPluggedIn && w > 0 { return -w }
-        return w
-    }
-
-    private func formatSignedWatts(_ w: Double) -> String {
-        if abs(w) < 0.15 { return "0.0W" }
-        return w > 0 ? String(format: "+%.1fW", w) : String(format: "−%.1fW", abs(w))
-    }
-
-    private func metricValue(for sample: HistorySample) -> Double? {
-        switch uiState.historyMetric {
-        case .charge: return Double(sample.percent)
-        case .power: return signedPowerW(for: sample)
-        case .temp: return sample.temperatureC.map { settings.tempUnit.value($0) }
-        }
-    }
-
-    private var yDomain: ClosedRange<Double> {
-        switch uiState.historyMetric {
-        case .charge:
-            return 0...100
-        case .power:
-            let vals = samples.map { signedPowerW(for: $0) }
-            let rawMin = vals.min() ?? 0.0
-            let rawMax = vals.max() ?? 0.0
-            let lo = min(0.0, rawMin * 1.15)
-            let hi = max(0.0, rawMax * 1.15)
-            if hi - lo < 6.0 {
-                let pad = (6.0 - (hi - lo)) / 2.0
-                return (lo - pad)...(hi + pad)
+        .onAppear {
+            if historyCache.snapshot.rawCount == 0 && !history.samples.isEmpty {
+                requestWindow(rangeHours: settings.historyRangeHours, force: false)
             }
-            return lo...hi
-        case .temp:
-            let vals = samples.compactMap { $0.temperatureC.map { settings.tempUnit.value($0) } }
-            let lo = (vals.min() ?? settings.tempUnit.value(20)) - 2
-            let hi = (vals.max() ?? settings.tempUnit.value(45)) + 2
-            return lo...max(lo + 5, hi)
+        }
+        .onChange(of: history.samples.count) { _, _ in
+            // Background-cached & throttled to <= 1 rebuild/60s on 7d/30d windows
+            requestWindow(rangeHours: settings.historyRangeHours, force: false)
         }
     }
 
-    private var timeline24hStrip: some View {
-        let daySamples = history.filtered(hours: 24)
-        let now = Date()
-        let start24 = now.addingTimeInterval(-24 * 3600)
-        let totalDur = 24.0 * 3600.0
+    private func requestWindow(rangeHours: Int, force: Bool) {
+        let pluggedNow = history.samples.last?.isPluggedIn ?? false
+        historyCache.request(
+            rangeHours: rangeHours,
+            allSamples: history.samples,
+            sleepSessions: sleepTracker.sessions,
+            isCurrentlyPluggedIn: pluggedNow,
+            force: force
+        )
+    }
 
-        return VoltCard(cornerRadius: 11, padding: 8) {
+    private var scrubHitTarget: some View {
+        GeometryReader { geo in
+            Rectangle()
+                .fill(.clear)
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let loc):
+                        handleScrub(x: loc.x, width: geo.size.width)
+                    case .ended:
+                        scrubState.clear()
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            handleScrub(x: value.location.x, width: geo.size.width)
+                        }
+                        .onEnded { _ in
+                            scrubState.clear()
+                        }
+                )
+        }
+    }
+
+    private func handleScrub(x: CGFloat, width: CGFloat) {
+        guard width > 0, let first = window.chartPoints.first, let last = window.chartPoints.last else { return }
+        let frac = max(0, min(1, x / width))
+        let span = last.timestamp.timeIntervalSince(first.timestamp)
+        guard span > 0 else { return }
+        let targetDate = first.timestamp.addingTimeInterval(TimeInterval(frac) * span)
+        guard let nearest = window.nearestPoint(to: targetDate) else { return }
+        let nx = CGFloat(nearest.timestamp.timeIntervalSince(first.timestamp) / span)
+        scrubState.normalizedX = nx
+        if scrubState.lastPointIndex != nearest.index {
+            scrubState.lastPointIndex = nearest.index
+            scrubState.point = nearest
+            Haptics.throttledAlignment(minInterval: 0.05)
+        }
+    }
+
+    private func timeline24hStrip(_ segments: [Timeline24hSegment]) -> some View {
+        VoltCard(cornerRadius: 11, padding: 8) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text("24-Hour Activity")
@@ -381,25 +550,29 @@ struct HistoryTab: View {
                     ZStack(alignment: .leading) {
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
                             .fill(Color.primary.opacity(0.08))
-                        ForEach(Array(daySamples.enumerated()), id: \.offset) { idx, s in
-                            let xStart = max(0, s.timestamp.timeIntervalSince(start24) / totalDur)
-                            let nextDate = idx + 1 < daySamples.count ? daySamples[idx + 1].timestamp : now
-                            let xEnd = min(1, nextDate.timeIntervalSince(start24) / totalDur)
-                            let gap = nextDate.timeIntervalSince(s.timestamp)
-                            let inSleepSession = sleepTracker.sessions.contains { s.timestamp >= $0.sleepStart && s.timestamp <= $0.wakeTime }
+                        ForEach(segments) { seg in
                             let segColor: Color = {
-                                if inSleepSession || gap > 35 * 60 { return .indigo.opacity(0.70) }
-                                if s.isCharging && s.powerW > 0.15 { return .green }
-                                if s.isPluggedIn { return VoltPalette.onHoldAmber }
-                                return .blue
+                                switch seg.kind {
+                                case 1: return .green
+                                case 2: return VoltPalette.onHoldAmber
+                                case 3: return .indigo.opacity(0.70)
+                                default: return .blue
+                                }
                             }()
-                            let stateLabel = inSleepSession || gap > 35 * 60 ? "Sleep" : (s.isCharging && s.powerW > 0.15 ? "Charging" : (s.isPluggedIn ? "On Hold" : "On Battery"))
-                            let w = max(2, CGFloat(max(0, xEnd - xStart)) * geo.size.width)
+                            let label: String = {
+                                switch seg.kind {
+                                case 1: return "Charging"
+                                case 2: return "On Hold"
+                                case 3: return "Sleep"
+                                default: return "On Battery"
+                                }
+                            }()
+                            let w = max(2, CGFloat(max(0, seg.endFraction - seg.startFraction)) * geo.size.width)
                             Rectangle()
                                 .fill(segColor)
                                 .frame(width: w, height: 10)
-                                .offset(x: CGFloat(xStart) * geo.size.width)
-                                .help("\(s.timestamp.formatted(.dateTime.hour().minute())) – \(nextDate.formatted(.dateTime.hour().minute())) · \(stateLabel) · \(s.percent)%")
+                                .offset(x: CGFloat(seg.startFraction) * geo.size.width)
+                                .help("\(seg.startDate.formatted(.dateTime.hour().minute())) – \(seg.endDate.formatted(.dateTime.hour().minute())) · \(label) · \(seg.percent)%")
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
@@ -414,7 +587,7 @@ struct HistoryTab: View {
             legendDot(color: .green, label: "Charging")
             legendDot(color: VoltPalette.onHoldAmber, label: "On Hold")
             legendDot(color: .blue, label: "Battery")
-            if samples.contains(where: { sampleState(for: $0) == .deficit }) {
+            if window.powerSegments.contains(where: { $0.state == .deficit }) {
                 legendDot(color: .red, label: "Deficit")
             }
             Spacer(minLength: 0)
@@ -424,322 +597,10 @@ struct HistoryTab: View {
 
     private func legendDot(color: Color, label: String) -> some View {
         HStack(spacing: 3.5) {
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
+            Circle().fill(color).frame(width: 6, height: 6)
             Text(label)
                 .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(.secondary)
-        }
-    }
-
-    private func sampleState(for sample: HistorySample) -> BatterySampleState {
-        BatterySampleState.classify(
-            pluggedIn: sample.isPluggedIn,
-            charging: sample.isCharging,
-            powerW: signedPowerW(for: sample)
-        )
-    }
-
-    private func color(for state: BatterySampleState) -> Color {
-        switch state {
-        case .charging: return .green
-        case .onHold: return VoltPalette.onHoldAmber
-        case .discharging: return .blue
-        case .deficit: return .red
-        }
-    }
-
-    /// Splits consecutive samples into contiguous state segments sharing each transition boundary point
-    /// so Swift Charts changes line color seamlessly at state transitions without gaps.
-    private var powerSegments: [PowerSegment] {
-        guard !samples.isEmpty else { return [] }
-        var result: [PowerSegment] = []
-        var segID = 0
-        var prevState = sampleState(for: samples[0])
-        var prevSample = samples[0]
-        var prevValue = signedPowerW(for: prevSample)
-        var currentPoints: [PowerSegmentPoint] = [
-            PowerSegmentPoint(
-                sampleID: prevSample.id,
-                segmentID: segID,
-                timestamp: prevSample.timestamp,
-                value: prevValue,
-                state: prevState
-            )
-        ]
-
-        for i in 1..<samples.count {
-            let s = samples[i]
-            let st = sampleState(for: s)
-            let v = signedPowerW(for: s)
-            if st != prevState {
-                result.append(PowerSegment(id: segID, state: prevState, points: currentPoints))
-                segID += 1
-                // Share the transition boundary sample so adjacent segments meet cleanly with no gap.
-                currentPoints = [
-                    PowerSegmentPoint(
-                        sampleID: prevSample.id,
-                        segmentID: segID,
-                        timestamp: prevSample.timestamp,
-                        value: prevValue,
-                        state: st
-                    )
-                ]
-            }
-            currentPoints.append(PowerSegmentPoint(
-                sampleID: s.id,
-                segmentID: segID,
-                timestamp: s.timestamp,
-                value: v,
-                state: st
-            ))
-            prevState = st
-            prevSample = s
-            prevValue = v
-        }
-        result.append(PowerSegment(id: segID, state: prevState, points: currentPoints))
-        return result
-    }
-
-    private var chartView: some View {
-        let domain = yDomain
-        let plotted = samples.compactMap { s -> (sample: HistorySample, value: Double)? in
-            guard let v = metricValue(for: s) else { return nil }
-            return (s, v)
-        }
-        let segments = uiState.historyMetric == .power ? powerSegments : []
-
-        return Chart {
-            // Green background shading is driven strictly by sample.isPluggedIn == true
-            // so it stays continuous across active charging and On Hold periods.
-            ForEach(pluggedSpans) { span in
-                RectangleMark(
-                    xStart: .value("Start", span.start),
-                    xEnd: .value("End", span.end),
-                    yStart: .value("Min", domain.lowerBound),
-                    yEnd: .value("Max", domain.upperBound)
-                )
-                .foregroundStyle(Color.green.opacity(colorScheme == .dark ? 0.10 : 0.07))
-            }
-
-            if uiState.historyMetric == .power {
-                RuleMark(y: .value("Zero", 0.0))
-                    .foregroundStyle(Color.primary.opacity(0.35))
-                    .lineStyle(StrokeStyle(lineWidth: 0.9, dash: [3, 3]))
-
-                ForEach(segments) { seg in
-                    let segColor = color(for: seg.state)
-                    let isPositive = seg.state == .charging || seg.state == .onHold
-                    ForEach(seg.points) { pt in
-                        AreaMark(
-                            x: .value("Time", pt.timestamp),
-                            yStart: .value("Base", 0.0),
-                            yEnd: .value("Value", pt.value),
-                            series: .value("Segment", seg.id)
-                        )
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [segColor.opacity(0.24), segColor.opacity(0.03)],
-                                startPoint: isPositive ? .top : .bottom,
-                                endPoint: isPositive ? .bottom : .top
-                            )
-                        )
-                        LineMark(
-                            x: .value("Time", pt.timestamp),
-                            y: .value("Value", pt.value),
-                            series: .value("Segment", seg.id)
-                        )
-                        .foregroundStyle(segColor)
-                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                    }
-                }
-            } else {
-                ForEach(plotted, id: \.sample.id) { item in
-                    AreaMark(
-                        x: .value("Time", item.sample.timestamp),
-                        yStart: .value("Base", domain.lowerBound),
-                        yEnd: .value("Value", item.value)
-                    )
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [metricColor.opacity(0.28), metricColor.opacity(0.02)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    LineMark(
-                        x: .value("Time", item.sample.timestamp),
-                        y: .value("Value", item.value)
-                    )
-                    .foregroundStyle(metricColor)
-                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                    .interpolationMethod(.catmullRom)
-                }
-            }
-
-            if let sel = scrubbedSample, let val = metricValue(for: sel) {
-                let pointColor: Color = uiState.historyMetric == .power
-                    ? color(for: sampleState(for: sel))
-                    : metricColor
-                RuleMark(x: .value("Selected", sel.timestamp))
-                    .foregroundStyle(Color.primary.opacity(0.45))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                PointMark(
-                    x: .value("Selected", sel.timestamp),
-                    y: .value("Value", val)
-                )
-                .foregroundStyle(pointColor)
-                .symbolSize(46)
-            }
-        }
-        .chartYScale(domain: domain)
-        .chartYAxis {
-            AxisMarks(position: .leading) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
-                AxisValueLabel {
-                    if let v = value.as(Double.self) {
-                        Text(yAxisText(v))
-                            .font(.system(size: 8.5).monospacedDigit())
-                    }
-                }
-            }
-        }
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 4)) {
-                if settings.historyRangeHours <= 24 {
-                    AxisValueLabel(format: .dateTime.hour().minute())
-                        .font(.system(size: 8.5).monospacedDigit())
-                } else {
-                    AxisValueLabel(format: .dateTime.weekday(.abbreviated).day())
-                        .font(.system(size: 8.5).monospacedDigit())
-                }
-            }
-        }
-        .chartOverlay { proxy in
-            GeometryReader { geo in
-                Rectangle()
-                    .fill(.clear)
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let loc):
-                            selectNearestSample(at: loc, proxy: proxy, geo: geo)
-                        case .ended:
-                            uiState.scrubbedSampleID = nil
-                            uiState.lastHapticSampleID = nil
-                        }
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                selectNearestSample(at: value.location, proxy: proxy, geo: geo)
-                            }
-                            .onEnded { _ in
-                                uiState.scrubbedSampleID = nil
-                                uiState.lastHapticSampleID = nil
-                            }
-                    )
-            }
-        }
-    }
-
-    private func selectNearestSample(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy) {
-        guard let plotFrame = proxy.plotFrame else { return }
-        let xPos = location.x - geo[plotFrame].origin.x
-        guard xPos >= 0, xPos <= geo[plotFrame].width,
-              let targetDate: Date = proxy.value(atX: xPos) else {
-            return
-        }
-        if let nearest = samples.min(by: { abs($0.timestamp.timeIntervalSince(targetDate)) < abs($1.timestamp.timeIntervalSince(targetDate)) }) {
-            if uiState.lastHapticSampleID != nearest.id {
-                uiState.lastHapticSampleID = nearest.id
-                Haptics.throttledAlignment()
-            }
-            uiState.scrubbedSampleID = nearest.id
-        }
-    }
-
-    private func yAxisText(_ v: Double) -> String {
-        switch uiState.historyMetric {
-        case .charge: return "\(Int(v.rounded()))%"
-        case .power: return formatSignedWatts(v).replacingOccurrences(of: ".0W", with: "W")
-        case .temp: return String(format: "%.0f%@", v, settings.tempUnit.title)
-        }
-    }
-
-    /// Displays ONLY timestamp + selected metric; holding ⌥ Option expands all metrics.
-    private func scrubCallout(_ s: HistorySample) -> some View {
-        let timeStr: String
-        if settings.historyRangeHours <= 24 {
-            timeStr = s.timestamp.formatted(.dateTime.hour().minute())
-        } else {
-            timeStr = s.timestamp.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-        }
-        let optionHeld = NSEvent.modifierFlags.contains(.option)
-        let w = signedPowerW(for: s)
-        let wFormatted = formatSignedWatts(w)
-
-        return HStack(spacing: 4) {
-            Text(timeStr)
-                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            if optionHeld {
-                let tempStr = s.temperatureC.map { " · \(settings.tempUnit.format($0, decimals: 1))" } ?? ""
-                Text("· \(s.percent)% · \(wFormatted)\(tempStr)")
-                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .lineLimit(1)
-            } else {
-                switch uiState.historyMetric {
-                case .charge:
-                    HStack(spacing: 3) {
-                        Text("· \(s.percent)%")
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                        if s.isCharging {
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(.green)
-                        }
-                    }
-                case .power:
-                    switch sampleState(for: s) {
-                    case .charging:
-                        Text("· \(wFormatted) (Charging)")
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.green)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    case .deficit:
-                        Text("· \(wFormatted) (Deficit)")
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.red)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    case .discharging:
-                        Text("· \(wFormatted)")
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.blue)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    case .onHold:
-                        Text("· \(wFormatted)")
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(VoltPalette.onHoldAmber)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    }
-                case .temp:
-                    let txt = s.temperatureC.map { settings.tempUnit.format($0, decimals: 1) } ?? "—"
-                    Text("· \(txt)")
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                }
-            }
-            Spacer(minLength: 0)
         }
     }
 
@@ -747,70 +608,36 @@ struct HistoryTab: View {
     private var summaryRow: some View {
         switch uiState.historyMetric {
         case .charge:
-            let minPct = samples.map(\.percent).min() ?? 0
-            let maxPct = samples.map(\.percent).max() ?? 0
-            let avgPower = samples.map { signedPowerW(for: $0) }.reduce(0, +) / Double(samples.count)
-            HStack(spacing: 8) {
-                summaryChip(label: "Min", value: "\(minPct)%")
-                summaryChip(label: "Max", value: "\(maxPct)%")
-                summaryChip(label: "Avg Power", value: formatSignedWatts(avgPower))
+            if let s = window.chargeSummary {
+                HStack(spacing: 8) {
+                    summaryChip(label: s.minLabel, value: s.minValue)
+                    summaryChip(label: s.maxLabel, value: s.maxValue)
+                    summaryChip(label: s.avgLabel, value: s.avgValue)
+                }
             }
         case .power:
-            let powers = samples.map { signedPowerW(for: $0) }
-            let minW = powers.min() ?? 0
-            let maxW = powers.max() ?? 0
-            let avgW = powers.reduce(0, +) / Double(powers.count)
-            HStack(spacing: 8) {
-                summaryChip(label: "Min W", value: formatSignedWatts(minW))
-                summaryChip(label: "Max W", value: formatSignedWatts(maxW))
-                summaryChip(label: "Avg W", value: formatSignedWatts(avgW))
+            if let s = window.powerSummary {
+                HStack(spacing: 8) {
+                    summaryChip(label: s.minLabel, value: s.minValue)
+                    summaryChip(label: s.maxLabel, value: s.maxValue)
+                    summaryChip(label: s.avgLabel, value: s.avgValue)
+                }
             }
         case .temp:
-            let temps = samples.compactMap(\.temperatureC)
-            let minT = temps.min()
-            let maxT = temps.max()
-            let avgT = temps.isEmpty ? nil : temps.reduce(0, +) / Double(temps.count)
-            HStack(spacing: 8) {
-                summaryChip(label: "Min Temp", value: minT.map { settings.tempUnit.format($0, decimals: 1) } ?? "—")
-                summaryChip(label: "Max Temp", value: maxT.map { settings.tempUnit.format($0, decimals: 1) } ?? "—")
-                summaryChip(label: "Avg Temp", value: avgT.map { settings.tempUnit.format($0, decimals: 1) } ?? "—")
+            if let t = window.tempSummaryC {
+                HStack(spacing: 8) {
+                    summaryChip(label: "Min Temp", value: settings.tempUnit.format(t.min, decimals: 1))
+                    summaryChip(label: "Max Temp", value: settings.tempUnit.format(t.max, decimals: 1))
+                    summaryChip(label: "Avg Temp", value: settings.tempUnit.format(t.avg, decimals: 1))
+                }
+            } else {
+                HStack(spacing: 8) {
+                    summaryChip(label: "Min Temp", value: "—")
+                    summaryChip(label: "Max Temp", value: "—")
+                    summaryChip(label: "Avg Temp", value: "—")
+                }
             }
         }
-    }
-
-    private func insightBanner(_ insight: DrainInsight) -> some View {
-        let color: Color = {
-            switch insight.tone {
-            case .high: return VoltPalette.onHoldAmber
-            case .efficient: return .green
-            case .normal: return .secondary
-            }
-        }()
-        let icon: String = {
-            switch insight.tone {
-            case .high: return "flame.fill"
-            case .efficient: return "leaf.fill"
-            case .normal: return "waveform.path.ecg"
-            }
-        }()
-        return HStack(spacing: 7) {
-            Image(systemName: icon)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(color)
-            Text(insight.text)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(color.opacity(colorScheme == .dark ? 0.14 : 0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(color.opacity(0.28), lineWidth: 0.75)
-        )
     }
 
     private func unplugSummaryStrip(_ summary: UnpluggedSessionSummary) -> some View {
@@ -822,7 +649,7 @@ struct HistoryTab: View {
                         Text("Active / Sleep")
                             .font(.system(size: 9, weight: .medium))
                             .foregroundStyle(.secondary)
-                        Text("\(PowerSourceSplit.format(summary.activeSeconds)) / \(PowerSourceSplit.format(summary.sleepSeconds))")
+                        Text("\(CachedPowerSourceSplit.format(summary.activeSeconds)) / \(CachedPowerSourceSplit.format(summary.sleepSeconds))")
                             .font(.system(size: 11, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                     }
@@ -845,7 +672,6 @@ struct HistoryTab: View {
                             .monospacedDigit()
                     }
                 }
-
                 if !topApps.isEmpty {
                     Divider().opacity(0.35)
                     let joined = topApps.map { "\($0.name) (\($0.percent)%)" }.joined(separator: " · ")
@@ -864,7 +690,7 @@ struct HistoryTab: View {
         }
     }
 
-    private func sourceSplitBar(_ split: PowerSourceSplit) -> some View {
+    private func sourceSplitBar(_ split: CachedPowerSourceSplit) -> some View {
         VoltCard(cornerRadius: 12, padding: 10) {
             VStack(alignment: .leading, spacing: 6) {
                 GeometryReader { geo in
@@ -887,7 +713,7 @@ struct HistoryTab: View {
                 HStack {
                     HStack(spacing: 4) {
                         Circle().fill(Color.orange.opacity(0.85)).frame(width: 6, height: 6)
-                        Text("Battery \(PowerSourceSplit.format(split.batterySeconds))")
+                        Text("Battery \(CachedPowerSourceSplit.format(split.batterySeconds))")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
@@ -895,7 +721,7 @@ struct HistoryTab: View {
                     Spacer()
                     HStack(spacing: 4) {
                         Circle().fill(Color.green.opacity(0.8)).frame(width: 6, height: 6)
-                        Text("AC \(PowerSourceSplit.format(split.acSeconds))")
+                        Text("AC \(CachedPowerSourceSplit.format(split.acSeconds))")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
@@ -928,9 +754,8 @@ struct HistoryTab: View {
         }
     }
 
-    private var wattsPerAppCard: some View {
-        let rows = appWattage.leaderboard(limit: 6, minMinutes: 5.0)
-        return VoltCard(cornerRadius: 13, padding: 11) {
+    private func wattsPerAppCard(_ rows: [AppWattageEntry]) -> some View {
+        VoltCard(cornerRadius: 13, padding: 11) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Label("Watts per App (7d)", systemImage: "bolt.square.fill")
@@ -1058,6 +883,7 @@ struct HistoryTab: View {
                     }
                 }
                 .frame(height: 112)
+                .transaction { $0.animation = nil }
             }
         }
     }
@@ -1182,15 +1008,17 @@ struct HistoryTab: View {
                     if reduceMotion {
                         onSelect(pair.0)
                     } else {
-                        withAnimation(.snappy(duration: 0.24, extraBounce: 0.04)) {
+                        withAnimation(.snappy(duration: 0.22, extraBounce: 0.03)) {
                             onSelect(pair.0)
                         }
                     }
                 } label: {
                     Text(pair.1)
-                        .font(.system(size: 10.5, weight: isSel ? .semibold : .medium))
+                        .font(.system(size: items.count >= 5 ? 9.5 : 10, weight: isSel ? .semibold : .medium))
+                        .lineLimit(1)
                         .foregroundStyle(isSel ? Color.accentColor : VoltPalette.secondaryCaption(colorScheme: colorScheme))
-                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, items.count >= 5 ? 6 : 0)
+                        .frame(maxWidth: items.count >= 5 ? nil : .infinity)
                         .padding(.vertical, 5)
                         .background {
                             if isSel {
@@ -1223,8 +1051,17 @@ struct HistoryTab: View {
             Text("VoltBar · \(chartHeaderLabel)")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.85))
-            chartView
-                .frame(width: 340, height: 160)
+            HistoryChartSurface(
+                chartPoints: window.chartPoints,
+                powerSegments: window.powerSegments,
+                pluggedSpans: window.pluggedSpans,
+                yDomain: activeYDomain,
+                metric: uiState.historyMetric,
+                tempUnit: settings.tempUnit,
+                rangeHours: settings.historyRangeHours,
+                colorScheme: .dark
+            )
+            .frame(width: 340, height: 160)
         }
         .padding(14)
         .background(Color(red: 0.09, green: 0.12, blue: 0.18), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -1241,7 +1078,7 @@ struct HistoryTab: View {
     private func exportVisibleCSV() {
         var lines = ["timestamp,percent,plugged_in,charging,power_w,temp_c,health_percent"]
         let iso = ISO8601DateFormatter()
-        for s in samples {
+        for s in window.rawSamples {
             let temp = s.temperatureC.map { String(format: "%.1f", $0) } ?? ""
             let health = s.healthPercent.map(String.init) ?? ""
             lines.append("\(iso.string(from: s.timestamp)),\(s.percent),\(s.isPluggedIn),\(s.isCharging),\(String(format: "%.2f", s.powerW)),\(temp),\(health)")

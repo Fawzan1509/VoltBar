@@ -387,6 +387,25 @@ struct SettingsTab: View {
                         .labelsHidden()
                         .frame(width: 96)
                     }
+                    Divider().opacity(0.4)
+                    Button {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension") {
+                            if !NSWorkspace.shared.open(url) {
+                                NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Hide macOS stock battery icon →")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                            Spacer()
+                        }
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Control Center → Battery → turn off Show in Menu Bar")
                 }
             }
             }
@@ -1259,13 +1278,32 @@ struct SettingsTab: View {
                         .foregroundStyle(.tertiary)
                 }
                 Spacer()
-                Button {
-                    Haptics.alignment()
-                    DiagnosticsExporter.exportInteractive(snapshot: monitor.snapshot) { msg in
-                        uiState.diagnosticsStatusMessage = msg
+                    Button {
+                        Haptics.alignment()
+                        DiagnosticsExporter.copyAnonymizedMarkdown(
+                            snapshot: monitor.latestSnapshot,
+                            settings: settings,
+                            nvmeReadable: false
+                        )
+                        uiState.diagnosticsStatusMessage = "Copied!"
+                    } label: {
+                        Text("Copy Anonymized Diagnostics")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
+                            .contentShape(Capsule())
                     }
-                } label: {
-                    Text("Export Diagnostics…")
+                    .buttonStyle(.plain)
+                    .help("Copy privacy-stripped Markdown block for GitHub bug reports")
+
+                    Button {
+                        Haptics.alignment()
+                        DiagnosticsExporter.exportInteractive(snapshot: monitor.snapshot) { msg in
+                            uiState.diagnosticsStatusMessage = msg
+                        }
+                    } label: {
+                        Text("Export Diagnostics…")
                         .font(.system(size: 9.5, weight: .semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
@@ -1531,6 +1569,21 @@ struct SettingsTab: View {
                             }
                             .buttonStyle(.plain)
                         }
+                    }
+                    HStack {
+                        Text("Auto-pause on battery (15m idle)")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Toggle("", isOn: $settings.companionAutoPauseOnBattery)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    if companionServer.isAutoPaused {
+                        Text("Paused to save battery — resumes on AC.")
+                            .font(.system(size: 9))
+                            .foregroundStyle(VoltPalette.onHoldAmber)
                     }
                     if let err = companionServer.lastError {
                         Text(err)
@@ -2288,8 +2341,8 @@ struct SettingsTab: View {
     }
 
     private var updateCheckRow: some View {
-        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.3.0"
-        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "16"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.4.0"
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "17"
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {

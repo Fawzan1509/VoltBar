@@ -1,38 +1,80 @@
 import AppKit
 import SwiftUI
 
-/// Centralized concentric corner radii: `innerRadius = max(4, outerRadius - padding)`.
+/// Shared concentric corner geometry tokens (`outerRadius = innerRadius + padding`).
+enum VoltBarRadius {
+    static let panel: CGFloat = 20
+    static let card: CGFloat = 12
+    static let inner: CGFloat = 8
+    static let badge: CGFloat = 999
+}
+
+/// Centralized layout & concentric corner metrics.
 enum VoltBarMetrics {
     static let panelWidth: CGFloat = 356
     static let panelHeight: CGFloat = 532
-    static let panelRadius: CGFloat = 20
-    static let outerPadding: CGFloat = 12
-    static let cardRadius: CGFloat = 12
+    static let panelRadius: CGFloat = VoltBarRadius.panel
+    static let outerPadding: CGFloat = 10
+    static let cardRadius: CGFloat = VoltBarRadius.card
     static let cardPadding: CGFloat = 12
-    static let innerRadius: CGFloat = 8
+    static let innerRadius: CGFloat = VoltBarRadius.inner
     static let tabBarInset: CGFloat = 4
     static let screenEdgeMargin: CGFloat = 8
 }
 
 enum VoltPalette {
-    /// Warm amber (#F59E0B) used for On Hold / AC Idle states so it contrasts sharply against green plugged-in shading.
+    /// Warm amber used for On Hold / AC Idle states (darker, high-contrast in Light Mode).
     static let onHoldAmber = Color(red: 0.96, green: 0.62, blue: 0.04)
     static let fullTeal = Color(red: 0.25, green: 0.68, blue: 0.85)
     static let coolCyan = Color(red: 0.20, green: 0.72, blue: 0.82)
     static let coralRed = Color(red: 0.96, green: 0.36, blue: 0.34)
 
+    static func emerald(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.22, green: 0.85, blue: 0.45)
+            : Color(red: 0.07, green: 0.58, blue: 0.27)
+    }
+
+    static func amber(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.98, green: 0.68, blue: 0.14)
+            : Color(red: 0.76, green: 0.43, blue: 0.0)
+    }
+
+    static func coral(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.98, green: 0.40, blue: 0.38)
+            : Color(red: 0.78, green: 0.16, blue: 0.15)
+    }
+
     static func batteryAccent(for snapshot: BatterySnapshot, colorScheme: ColorScheme = .dark) -> Color {
         if !snapshot.hasBattery { return fullTeal }
-        if snapshot.isCharging && snapshot.batteryPowerW > 0.15 { return .green }
+        if snapshot.isCharging && snapshot.batteryPowerW > 0.15 { return emerald(for: colorScheme) }
         if snapshot.isFullyCharged && snapshot.isPluggedIn { return fullTeal }
-        if snapshot.holdReason == .thermalHold { return coralRed }
-        if snapshot.isOnHold { return onHoldAmber }
+        if snapshot.holdReason == .thermalHold || snapshot.isHybridDrain { return coral(for: colorScheme) }
+        if snapshot.isOnHold { return amber(for: colorScheme) }
         if snapshot.isPluggedIn { return fullTeal }
-        if snapshot.percent <= 15 { return .red }
-        if snapshot.percent <= 25 { return .orange }
+        if snapshot.percent <= 15 { return coral(for: colorScheme) }
+        if snapshot.percent <= 25 { return amber(for: colorScheme) }
         return colorScheme == .dark
             ? Color(nsColor: NSColor(calibratedWhite: 0.86, alpha: 1.0))
-            : Color(red: 0.28, green: 0.45, blue: 0.56)
+            : Color(red: 0.26, green: 0.40, blue: 0.52)
+    }
+
+    /// Whisper-subtle top-radial ambient wash color for Overview hero (nil = neutral cool glass).
+    static func ambientWashColor(for snapshot: BatterySnapshot, heatThresholdC: Double, colorScheme: ColorScheme) -> Color? {
+        if !snapshot.hasBattery { return nil }
+        if snapshot.percent <= 15 || snapshot.isHybridDrain || snapshot.holdReason == .thermalHold {
+            return coral(for: colorScheme)
+        }
+        if snapshot.isCharging && snapshot.batteryPowerW > 0.15 {
+            return emerald(for: colorScheme)
+        }
+        let elevatedTemp = (snapshot.effectiveTemperatureC ?? 0) >= max(36.0, heatThresholdC - 4.0)
+        if snapshot.isOnHold || elevatedTemp {
+            return amber(for: colorScheme)
+        }
+        return nil
     }
 
     static func temperatureColor(_ celsius: Double) -> Color {
@@ -149,29 +191,27 @@ struct VoltCard<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        let resolvedRadius = VoltBarMetrics.cardRadius
+        let resolvedRadius = VoltBarRadius.card
         let baseFill: Color = {
             if accessibility.reduceTransparency {
-                return colorScheme == .dark
-                    ? Color(nsColor: NSColor(calibratedWhite: 0.16, alpha: 1.0))
-                    : Color(nsColor: NSColor(calibratedWhite: 0.99, alpha: 1.0))
+                return Color(nsColor: .controlBackgroundColor)
             }
             if settings.liquidGlassEnabled {
                 return colorScheme == .dark
-                    ? Color.white.opacity(settings.liquidGlassVariant == .clear ? 0.065 : 0.085)
-                    : Color.white.opacity(settings.liquidGlassVariant == .clear ? 0.34 : 0.56)
+                    ? Color.primary.opacity(settings.liquidGlassVariant == .clear ? 0.045 : 0.055)
+                    : Color.white.opacity(settings.liquidGlassVariant == .clear ? 0.46 : 0.68)
             }
-            return colorScheme == .dark ? Color.white.opacity(0.065) : Color.black.opacity(0.038)
+            return colorScheme == .dark ? Color.primary.opacity(0.045) : Color.white.opacity(0.72)
         }()
 
         let tintOverlay: Color = {
-            if settings.dynamicGlassTint, let tint {
-                return tint.opacity(colorScheme == .dark ? 0.05 : 0.06)
+            if settings.dynamicGlassTint, !accessibility.reduceTransparency, let tint {
+                return tint.opacity(colorScheme == .dark ? 0.045 : 0.055)
             }
             return .clear
         }()
 
-        let strokeWidth: CGFloat = accessibility.increaseContrast ? 1.0 : 0.85
+        let strokeWidth: CGFloat = (accessibility.increaseContrast || accessibility.reduceTransparency) ? 1.0 : 0.5
 
         VStack(alignment: .leading, spacing: 0) {
             content()
@@ -193,18 +233,14 @@ struct VoltCard<Content: View>: View {
                     .strokeBorder(
                         accessibility.increaseContrast
                             ? LinearGradient(
-                                colors: [Color.primary.opacity(0.45), Color.primary.opacity(0.32)],
+                                colors: [Color.primary.opacity(0.48), Color.primary.opacity(0.36)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                             : LinearGradient(
-                                colors: settings.liquidGlassEnabled
-                                    ? (colorScheme == .dark
-                                        ? [Color.white.opacity(0.22), Color.white.opacity(0.05)]
-                                        : [Color.white.opacity(0.75), Color.black.opacity(0.08)])
-                                    : (colorScheme == .dark
-                                        ? [Color.white.opacity(0.14), Color.white.opacity(0.04)]
-                                        : [Color.black.opacity(0.09), Color.black.opacity(0.04)]),
+                                colors: colorScheme == .dark
+                                    ? [Color.white.opacity(0.10), Color.white.opacity(0.07)]
+                                    : [Color.black.opacity(0.08), Color.black.opacity(0.08)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             ),
@@ -311,9 +347,9 @@ struct SectionLabel: View {
     }
 }
 
-/// Native soft scroll edge feathering on macOS 26+, lightweight gradient mask fallback on macOS 14–25.
+/// Native soft scroll edge feathering on macOS 26+, crisp top + bottom gradient mask fallback on macOS 14–25.
 struct BottomScrollFadeMask: ViewModifier {
-    var fadeHeight: CGFloat = 14
+    var fadeHeight: CGFloat = 12
 
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
@@ -321,6 +357,12 @@ struct BottomScrollFadeMask: ViewModifier {
         } else {
             content.mask(
                 VStack(spacing: 0) {
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.0), Color.black],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: fadeHeight)
                     Rectangle().fill(Color.black)
                     LinearGradient(
                         colors: [Color.black, Color.black.opacity(0.0)],
@@ -353,7 +395,73 @@ struct BorderlessHoverRow: ViewModifier {
 }
 
 extension View {
-    func hoverRowHighlight(_ isHovered: Bool, cornerRadius: CGFloat = VoltBarMetrics.innerRadius) -> some View {
+    func hoverRowHighlight(_ isHovered: Bool, cornerRadius: CGFloat = VoltBarRadius.inner) -> some View {
         modifier(BorderlessHoverRow(isHovered: isHovered, cornerRadius: cornerRadius))
+    }
+}
+
+/// Micro-tactile interactive ButtonStyle with subtle hover wash, gentle press scale (0.985),
+/// Reduce Motion support, and guaranteed full-bounds hit target.
+struct VoltBarTactileButtonStyle<S: InsettableShape>: ButtonStyle {
+    var shape: S
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                shape.fill(isHovered ? Color.primary.opacity(0.06) : Color.clear)
+            )
+            .scaleEffect(reduceMotion ? 1.0 : (configuration.isPressed ? 0.985 : 1.0))
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.18, dampingFraction: 0.85),
+                value: configuration.isPressed
+            )
+            .contentShape(shape)
+            .onHover { isHovered = $0 }
+    }
+}
+
+/// Calm, centered single-symbol + single-caption empty state shared across tabs.
+struct CalmEmptyState: View {
+    var symbol: String
+    var caption: String
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .medium))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.secondary)
+            Text(caption)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 18)
+    }
+}
+
+/// Whisper-subtle top-radial ambient tint clipped inside the 20 pt panel shell behind Overview hero.
+struct AmbientStateWash: View {
+    var color: Color?
+    var reduceTransparency: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if let color, !reduceTransparency {
+            RadialGradient(
+                colors: [
+                    color.opacity(colorScheme == .dark ? 0.08 : 0.065),
+                    color.opacity(0.0)
+                ],
+                center: UnitPoint(x: 0.5, y: 0.14),
+                startRadius: 8,
+                endRadius: 210
+            )
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 }

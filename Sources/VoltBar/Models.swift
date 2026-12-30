@@ -1048,6 +1048,14 @@ struct HistorySample: Codable, Identifiable, Equatable {
     var powerW: Double
     var temperatureC: Double?
     var healthPercent: Int?
+    // Optional 15-minute compaction metadata (present only on compacted rows older than 7 days).
+    var minPercent: Int? = nil
+    var maxPercent: Int? = nil
+    var minPowerW: Double? = nil
+    var maxPowerW: Double? = nil
+    var minTempC: Double? = nil
+    var maxTempC: Double? = nil
+    var bucketSamples: Int? = nil
 }
 
 enum PeripheralKind: String, Equatable {
@@ -1423,6 +1431,9 @@ final class AppSettings: ObservableObject {
     @Published var companionServerPin: String {
         didSet { defaults.set(companionServerPin, forKey: "vb.companionServerPin") }
     }
+    @Published var companionAutoPauseOnBattery: Bool {
+        didSet { defaults.set(companionAutoPauseOnBattery, forKey: "vb.companionAutoPauseOnBattery") }
+    }
     @Published var hasCompletedOnboarding: Bool {
         didSet { defaults.set(hasCompletedOnboarding, forKey: "vb.hasCompletedOnboarding") }
     }
@@ -1607,6 +1618,7 @@ final class AppSettings: ObservableObject {
             "vb.companionServerPort": 8472,
             "vb.companionServerPinEnabled": true,
             "vb.companionServerPin": String(format: "%04d", Int.random(in: 1000...9999)),
+            "vb.companionAutoPauseOnBattery": true,
             "vb.hasCompletedOnboarding": false,
             "vb.lowPowerShortcutName": "Toggle Low Power Mode",
             "vb.pushPreset": PushProviderPreset.ntfy.rawValue,
@@ -1783,6 +1795,7 @@ final class AppSettings: ObservableObject {
         let cp = defaults.integer(forKey: "vb.companionServerPort")
         self.companionServerPort = (1024...65535).contains(cp) ? cp : 8472
         self.companionServerPinEnabled = defaults.bool(forKey: "vb.companionServerPinEnabled")
+        self.companionAutoPauseOnBattery = (defaults.object(forKey: "vb.companionAutoPauseOnBattery") as? Bool) ?? true
         let existingPin = defaults.string(forKey: "vb.companionServerPin") ?? ""
         if existingPin.count == 4 {
             self.companionServerPin = existingPin

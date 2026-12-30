@@ -51,7 +51,7 @@ struct OverviewTab: View {
                 }
                 .padding(.horizontal, 4)
             }
-            if !spikeExplainer.displayBadges.isEmpty {
+            if (!snap.isPluggedIn || snap.isHybridDrain) && !spikeExplainer.displayBadges.isEmpty {
                 displayImpactRow
             }
             metricsGrid
@@ -139,17 +139,17 @@ struct OverviewTab: View {
                                 .foregroundStyle(sel ? Color.accentColor : Color.primary)
                                 .background(
                                     sel ? VoltPalette.selectedChipFill(colorScheme: colorScheme) : Color.primary.opacity(0.06),
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    in: RoundedRectangle(cornerRadius: VoltBarRadius.inner, style: .continuous)
                                 )
                                 .overlay {
                                     if sel {
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        RoundedRectangle(cornerRadius: VoltBarRadius.inner, style: .continuous)
                                             .strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1)
                                     }
                                 }
-                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: VoltBarRadius.inner, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(VoltBarTactileButtonStyle(shape: RoundedRectangle(cornerRadius: VoltBarRadius.inner, style: .continuous)))
                     }
                 }
             }
@@ -201,10 +201,10 @@ struct OverviewTab: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 4)
                                 .foregroundStyle(sel ? Color.accentColor : Color.primary)
-                                .background(sel ? VoltPalette.selectedChipFill(colorScheme: colorScheme) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .background(sel ? VoltPalette.selectedChipFill(colorScheme: colorScheme) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: VoltBarRadius.inner, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: VoltBarRadius.inner, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(VoltBarTactileButtonStyle(shape: RoundedRectangle(cornerRadius: VoltBarRadius.inner, style: .continuous)))
                     }
                 }
                 if let proj, proj.needsFasterCharger {
@@ -315,7 +315,8 @@ struct OverviewTab: View {
                         Text(snap.hasBattery ? "\(snap.percent)" : "AC")
                             .font(.system(size: 26, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
+                            .contentTransition((uiState.popoverVisible && !reduceMotion && !accessibility.reduceMotion) ? .numericText() : .identity)
+                            .animation((reduceMotion || accessibility.reduceMotion) ? nil : .snappy(duration: 0.22), value: snap.percent)
                         if snap.hasBattery {
                             Text("%")
                                 .font(.system(size: 10, weight: .semibold))
@@ -335,7 +336,7 @@ struct OverviewTab: View {
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(captionColor)
                                 .monospacedDigit()
-                                .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
+                                .contentTransition((uiState.popoverVisible && !reduceMotion && !accessibility.reduceMotion) ? .numericText() : .identity)
                             if settings.showClockTimeEstimate,
                                let clk = snap.projectedClockLabel(mode: settings.timeEstimateMode) {
                                 Text(clk)
@@ -424,7 +425,8 @@ struct OverviewTab: View {
                 Text(text)
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
+                    .contentTransition((uiState.popoverVisible && !reduceMotion && !accessibility.reduceMotion) ? .numericText() : .identity)
+                    .animation((reduceMotion || accessibility.reduceMotion) ? nil : .snappy(duration: 0.22), value: text)
             }
             .foregroundStyle(color)
             .frame(minWidth: 62, alignment: .center)
@@ -614,7 +616,7 @@ struct OverviewTab: View {
                         .font(.system(size: 19, weight: .semibold, design: .rounded))
                         .foregroundStyle(.primary)
                         .monospacedDigit()
-                        .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
+                        .contentTransition((uiState.popoverVisible && !reduceMotion && !accessibility.reduceMotion) ? .numericText() : .identity)
                     Text(detail)
                         .font(.system(size: 10))
                         .foregroundStyle(captionColor.opacity(0.9))

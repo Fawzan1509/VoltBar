@@ -422,10 +422,11 @@ struct PowerTab: View {
                     Divider().opacity(0.4)
                     serviceHorizonRow
                     Divider().opacity(0.4)
-                    calibrationRow
                     calibrationAssistantSection
-                    Divider().opacity(0.4)
-                    storageHelperSection
+                    if settings.interfaceMode == .pro {
+                        Divider().opacity(0.4)
+                        storageHelperSection
+                    }
                     Divider().opacity(0.4)
                     wearVsAppleCurveSection
 
@@ -876,78 +877,91 @@ struct PowerTab: View {
 
     private var topEnergyCard: some View {
         VoltCard(cornerRadius: 14, padding: 12) {
-            if processEnergy.topConsumers.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "leaf.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.green)
-                    Text("System is idle")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                let maxCPU = max(10.0, processEnergy.topConsumers.first?.cpuPercent ?? 10.0)
-                VStack(spacing: 4) {
-                    ForEach(processEnergy.topConsumers) { app in
-                        let rowKey = "proc.\(app.pid)"
-                        let hovered = uiState.hoveredControl == rowKey
-                        HStack(spacing: 8) {
-                            if let icon = app.icon {
-                                Image(nsImage: icon)
-                                    .resizable()
-                                    .frame(width: 18, height: 18)
-                            } else {
-                                Image(systemName: "app.fill")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 18, height: 18)
-                            }
-                            Text(app.name)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+            Group {
+                if processEnergy.topConsumers.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "leaf.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.green)
+                        Text("System is idle")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                } else {
+                    let maxCPU = max(10.0, processEnergy.topConsumers.first?.cpuPercent ?? 10.0)
+                    VStack(spacing: 4) {
+                        ForEach(processEnergy.topConsumers.prefix(5)) { app in
+                            let rowKey = "proc.\(app.pid)"
+                            let hovered = uiState.hoveredControl == rowKey
+                            HStack(spacing: 8) {
+                                if let icon = app.icon {
+                                    Image(nsImage: icon)
+                                        .resizable()
+                                        .frame(width: 18, height: 18)
+                                } else {
+                                    Image(systemName: "app.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 18, height: 18)
+                                }
+                                Text(app.name)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                            if hovered && app.isGUIApp {
-                                Button {
-                                    Haptics.alignment()
-                                    if let running = NSRunningApplication(processIdentifier: app.pid),
-                                       running.bundleIdentifier != Bundle.main.bundleIdentifier {
-                                        running.terminate()
+                                ZStack(alignment: .trailing) {
+                                    if hovered && app.isGUIApp {
+                                        Button {
+                                            Haptics.alignment()
+                                            if let running = NSRunningApplication(processIdentifier: app.pid),
+                                               running.bundleIdentifier != Bundle.main.bundleIdentifier {
+                                                running.terminate()
+                                            }
+                                        } label: {
+                                            Text("Quit")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(.red)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.red.opacity(0.14), in: Capsule())
+                                                .contentShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Politely quit \(app.name)")
+                                    } else {
+                                        GeometryReader { geo in
+                                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                                .fill(Color.orange.opacity(0.75))
+                                                .frame(width: max(4, geo.size.width * CGFloat(min(1.0, app.cpuPercent / maxCPU))))
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                        .frame(width: 52, height: 6)
+                                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
                                     }
-                                } label: {
-                                    Text("Quit")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(.red)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.red.opacity(0.14), in: Capsule())
-                                        .contentShape(Capsule())
                                 }
-                                .buttonStyle(.plain)
-                                .help("Politely quit \(app.name)")
-                            } else {
-                                GeometryReader { geo in
-                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                        .fill(Color.orange.opacity(0.75))
-                                        .frame(width: max(4, geo.size.width * CGFloat(min(1.0, app.cpuPercent / maxCPU))))
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .frame(width: 52, height: 6)
-                                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
-                            }
+                                .frame(width: 52, height: 18, alignment: .trailing)
 
-                            Text(String(format: "%.0f%%", app.cpuPercent))
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .frame(width: 34, alignment: .trailing)
+                                Text(String(format: "%.0f%%", app.cpuPercent))
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                                    .frame(width: 34, alignment: .trailing)
+                            }
+                            .frame(height: 20)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .hoverRowHighlight(hovered, cornerRadius: VoltBarMetrics.innerRadius)
+                            .onHover { uiState.hoveredControl = $0 ? rowKey : (uiState.hoveredControl == rowKey ? nil : uiState.hoveredControl) }
                         }
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 3)
-                        .hoverRowHighlight(hovered, cornerRadius: VoltBarMetrics.innerRadius)
-                        .onHover { uiState.hoveredControl = $0 ? rowKey : (uiState.hoveredControl == rowKey ? nil : uiState.hoveredControl) }
+                        Spacer(minLength: 0)
                     }
                 }
             }
+            // Fixed slot height prevents Battery Wear below from drifting up/down as live app rows change count.
+            .frame(height: 128, alignment: .top)
+            .transaction { $0.animation = nil }
         }
     }
 
@@ -992,71 +1006,77 @@ struct PowerTab: View {
         let sysW = max(0.0, snap.smcSystemPowerW ?? dischargeW)
 
         return VoltCard(cornerRadius: 14, padding: 12) {
-            if snap.isPluggedIn {
-                let wallIn = snap.powerTelemetry?.negotiatedInputW ?? (sysW + chargeW)
-                let loadW = snap.powerTelemetry?.systemLoadW ?? sysW
-                let total = max(0.1, loadW + max(0, chargeW))
-                let sysFrac = CGFloat(loadW / total)
-                let chgFrac = CGFloat(max(0, chargeW) / total)
+            Group {
+                if snap.isPluggedIn {
+                    let wallIn = snap.powerTelemetry?.negotiatedInputW ?? (sysW + chargeW)
+                    let loadW = snap.powerTelemetry?.systemLoadW ?? sysW
+                    let total = max(0.1, loadW + max(0, chargeW))
+                    let sysFrac = CGFloat(loadW / total)
+                    let chgFrac = CGFloat(max(0, chargeW) / total)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        flowNode(icon: "powerplug.fill", label: "Wall In", value: String(format: "%.1f W", wallIn), color: .blue)
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                        flowNode(icon: "laptopcomputer", label: "System", value: String(format: "%.1f W", loadW), color: .primary)
-                        if abs(battW) >= 0.2 {
-                            Image(systemName: battW > 0 ? "plus" : "minus")
-                                .font(.system(size: 9, weight: .bold))
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            flowNode(icon: "powerplug.fill", label: "Wall In", value: String(format: "%.1f W", wallIn), color: .blue)
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.tertiary)
-                            flowNode(
-                                icon: battW > 0 ? "battery.100percent.bolt" : "exclamationmark.triangle.fill",
-                                label: "Battery",
-                                value: String(format: "%+.1f W", battW),
-                                color: battW > 0 ? .green : .orange
-                            )
+                            flowNode(icon: "laptopcomputer", label: "System", value: String(format: "%.1f W", loadW), color: .primary)
+                            if abs(battW) >= 0.2 {
+                                Image(systemName: battW > 0 ? "plus" : "minus")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.tertiary)
+                                flowNode(
+                                    icon: battW > 0 ? "battery.100percent.bolt" : "exclamationmark.triangle.fill",
+                                    label: "Battery",
+                                    value: String(format: "%+.1f W", battW),
+                                    color: battW > 0 ? .green : .orange
+                                )
+                            }
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
-                    }
+                        .frame(height: 36, alignment: .center)
 
-                    GeometryReader { geo in
-                        HStack(spacing: 2) {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.blue.opacity(0.75))
-                                .frame(width: max(4, geo.size.width * sysFrac))
-                            if chargeW >= 0.2 {
+                        GeometryReader { geo in
+                            HStack(spacing: 2) {
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(Color.green.opacity(0.85))
-                                    .frame(width: max(4, geo.size.width * chgFrac))
+                                    .fill(Color.blue.opacity(0.75))
+                                    .frame(width: max(4, geo.size.width * sysFrac))
+                                if chargeW >= 0.2 {
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color.green.opacity(0.85))
+                                        .frame(width: max(4, geo.size.width * chgFrac))
+                                }
                             }
                         }
+                        .frame(height: 8)
+                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
-                    .frame(height: 8)
-                    .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                }
-            } else {
-                let loadW = max(dischargeW, sysW)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        flowNode(icon: "battery.75percent", label: "Battery", value: String(format: "−%.1f W", dischargeW), color: .orange)
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                        flowNode(icon: "laptopcomputer", label: "System", value: String(format: "%.1f W", loadW), color: .primary)
-                        Spacer(minLength: 0)
-                    }
+                } else {
+                    let loadW = max(dischargeW, sysW)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            flowNode(icon: "battery.75percent", label: "Battery", value: String(format: "−%.1f W", dischargeW), color: .orange)
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                            flowNode(icon: "laptopcomputer", label: "System", value: String(format: "%.1f W", loadW), color: .primary)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(height: 36, alignment: .center)
 
-                    let scale = CGFloat(min(1.0, loadW / max(15.0, Double(snap.adapter?.watts ?? 60))))
-                    GeometryReader { geo in
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.orange.opacity(0.8))
-                            .frame(width: max(8, geo.size.width * scale))
+                        let scale = CGFloat(min(1.0, loadW / max(15.0, Double(snap.adapter?.watts ?? 60))))
+                        GeometryReader { geo in
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.orange.opacity(0.8))
+                                .frame(width: max(8, geo.size.width * scale))
+                        }
+                        .frame(height: 8)
+                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
-                    .frame(height: 8)
-                    .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
             }
+            .frame(minHeight: 52, alignment: .center)
+            .transaction { $0.animation = nil }
         }
     }
 
@@ -1156,9 +1176,10 @@ struct PowerTab: View {
     private var batterySaverAuditCard: some View {
         let highCPU = processEnergy.topConsumers.filter { $0.isGUIApp && $0.cpuPercent >= 12.0 }
         let hasUSB = !hardwareContext.usbDevices.isEmpty
-        let hasHDR = spikeExplainer.displayBadges.contains(where: { $0.id == "hdr" || $0.id == "hz120" })
+        let hasHDR = spikeExplainer.displayBadges.contains(where: { $0.id == "hdr" })
+        let hasProMotion = spikeExplainer.hasProMotion120Hz
         let awakeOn = keepAwake.mode != .off
-        let allClear = !awakeOn && highCPU.isEmpty && !hasUSB && !hasHDR
+        let allClear = !awakeOn && highCPU.isEmpty && !hasUSB && !hasHDR && !hasProMotion
 
         return VoltCard(cornerRadius: VoltBarMetrics.cardRadius, padding: 11) {
             VStack(alignment: .leading, spacing: 7) {
@@ -1233,8 +1254,9 @@ struct PowerTab: View {
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                     }
-                    if hasHDR {
-                        Text("HDR / 120Hz display mode active — lowering brightness saves watts.")
+                    if hasHDR || hasProMotion {
+                        let modeLabel = (hasHDR && hasProMotion) ? "XDR/HDR & 120Hz ProMotion" : (hasHDR ? "XDR / HDR" : "120Hz ProMotion")
+                        Text("\(modeLabel) active — lowering brightness saves watts.")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                     }
@@ -1258,21 +1280,28 @@ struct PowerTab: View {
     }
 
     private var calibrationAssistantSection: some View {
+        let calTs = settings.lastCalibrationTimestamp
+        let daysAgo: Int? = calTs > 0 ? max(0, Int(Date().timeIntervalSince1970 - calTs) / 86400) : nil
+        let statusText: String = {
+            guard let days = daysAgo else { return "Not yet recorded" }
+            if days == 0 { return "Calibrated today" }
+            if days == 1 { return "Calibrated 1 day ago" }
+            return "Calibrated \(days) days ago"
+        }()
         let drift = CalibrationAssistant.driftPercent(for: snap)
         let st = calibration.state
         let needsNudge = (drift ?? 0) >= 4.0 && !st.isActive
 
         return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Guided Calibration")
-                    .font(.system(size: 11, weight: .semibold))
-                if needsNudge {
-                    Text(String(format: "Drift %.1f%%", drift ?? 0))
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(VoltPalette.onHoldAmber)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(VoltPalette.onHoldAmber.opacity(0.16), in: Capsule())
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text("Calibration")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Text(needsNudge ? String(format: "%@ · Drift %.1f%%", statusText, drift ?? 0) : statusText)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(needsNudge ? VoltPalette.onHoldAmber : .secondary)
+                        .lineLimit(1)
                 }
                 Spacer()
                 if st.isActive {
@@ -1282,7 +1311,10 @@ struct PowerTab: View {
                         Text("Cancel")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(.secondary)
-                            .contentShape(Rectangle())
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 } else {
@@ -1293,8 +1325,8 @@ struct PowerTab: View {
                         Text(st.step == .completed ? "Run Again" : "Start Guide")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
                             .background(Color.accentColor.opacity(0.14), in: Capsule())
                             .contentShape(Capsule())
                     }
@@ -1435,8 +1467,13 @@ struct PowerTab: View {
     private var storageHelperSection: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("50% Storage Mode Helper")
-                    .font(.system(size: 11, weight: .semibold))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("50% Storage Mode Helper")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Text("Alert at 48–52% for long-term storage")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 Toggle("", isOn: $settings.storageHelperActive)
                     .toggleStyle(.switch)
@@ -1594,10 +1631,8 @@ struct PowerTab: View {
 
                 if uiState.sleepBlockersPowerExpanded {
                     if sleepBlockers.blockers.isEmpty {
-                        Text("No active sleep blockers")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, 18)
+                        CalmEmptyState(symbol: "moon.zzz", caption: "No active sleep blockers")
+                            .padding(.vertical, -8)
                     } else {
                         VStack(spacing: 5) {
                             ForEach(sleepBlockers.blockers.prefix(6)) { b in
@@ -1826,13 +1861,16 @@ struct PowerTab: View {
                 Text(label)
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Text(value)
                 .font(.system(size: 12, weight: .bold, design: .rounded))
                 .monospacedDigit()
+                .lineLimit(1)
+                .truncationMode(.tail)
                 .frame(minWidth: 52, alignment: .leading)
-                .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
         }
+        .transaction { $0.animation = nil }
     }
 
     private func statRow(_ label: String, _ value: String) -> some View {
@@ -1840,12 +1878,16 @@ struct PowerTab: View {
             Text(label)
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
             Spacer()
             Text(value)
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
+        .transaction { $0.animation = nil }
         .contentShape(Rectangle())
         .contextMenu {
             Button("Copy Value") {

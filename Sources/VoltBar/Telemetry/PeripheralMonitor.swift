@@ -51,7 +51,7 @@ final class PeripheralMonitor: NSObject, ObservableObject, CBCentralManagerDeleg
                 self.scanUSBiOSDevicesAsync()
             }
         }
-        hidTimer?.tolerance = 3.0
+        hidTimer?.tolerance = 3.75
         if central == nil {
             central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionShowPowerAlertKey: false])
         } else if central?.state == .poweredOn {

@@ -6,6 +6,7 @@ enum VoltBarIntentBridge {
     static weak var monitor: BatteryMonitor?
     static weak var keepAwake: KeepAwakeManager?
     static weak var settings: AppSettings?
+    static var onToggleBurnRatePill: (() -> Void)?
 }
 
 /// Active Focus Filter flag suppressing non-critical Dynamic Island HUD popups.
@@ -191,11 +192,100 @@ struct SetKeepAwakeDurationIntent: AppIntent {
 }
 
 @available(macOS 14.0, *)
+struct GetVoltBarStatusIntent: AppIntent {
+    static var title: LocalizedStringResource = "Get VoltBar Battery & Power Status"
+    static var description = IntentDescription("Returns a structured summary of charge %, live watts, temperature, plugged-in state, health %, and time remaining.")
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        guard let monitor = VoltBarIntentBridge.monitor else {
+            let msg = "VoltBar is not currently running."
+            return .result(value: msg, dialog: IntentDialog(stringLiteral: msg))
+        }
+        let mode = VoltBarIntentBridge.settings?.timeEstimateMode ?? .smoothed
+        let s = monitor.latestSnapshot
+        let watts = s.smcSystemPowerW ?? abs(s.batteryPowerW)
+        let tempText = s.effectiveTemperatureC.map { String(format: "%.1f°C", $0) } ?? "N/A"
+        let healthText = s.headlineHealthPercent.map { "\($0)%" } ?? "N/A"
+        let minsText = s.effectiveTimeEstimateMinutes(mode: mode).map { "\($0) min" } ?? "N/A"
+        let summary = "Charge: \(s.percent)% | Plugged In: \(s.isPluggedIn) | Power: \(String(format: "%.1f W", watts)) | Temp: \(tempText) | Health: \(healthText) | Remaining: \(minsText)"
+        return .result(value: summary, dialog: IntentDialog(stringLiteral: summary))
+    }
+}
+
+@available(macOS 14.0, *)
+struct StartKeepAwakeIntent: AppIntent {
+    static var title: LocalizedStringResource = "Start VoltBar Keep Awake"
+    static var description = IntentDescription("Prevents your Mac or Display from sleeping with an optional duration in minutes.")
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "Mode", default: .mac)
+    var mode: KeepAwakeModeOption
+
+    @Parameter(title: "Duration (minutes)")
+    var durationMinutes: Int?
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        guard let keepAwake = VoltBarIntentBridge.keepAwake else {
+            return .result(dialog: "VoltBar is not currently running.")
+        }
+        let targetMode: AwakeMode = mode == .display ? .display : .mac
+        let mins = durationMinutes
+        await MainActor.run {
+            if let mins, mins > 0 {
+                if mins <= 30 { keepAwake.setDuration(.min30) }
+                else if mins <= 60 { keepAwake.setDuration(.hour1) }
+                else if mins <= 120 { keepAwake.setDuration(.hour2) }
+                else { keepAwake.setDuration(.indefinite) }
+            } else {
+                keepAwake.setDuration(.indefinite)
+            }
+            keepAwake.setMode(targetMode)
+        }
+        let msg = mins.map { "Keep Awake (\(targetMode.title)) started for \($0)m." } ?? "Keep Awake (\(targetMode.title)) started."
+        return .result(dialog: IntentDialog(stringLiteral: msg))
+    }
+}
+
+@available(macOS 14.0, *)
+struct StopKeepAwakeIntent: AppIntent {
+    static var title: LocalizedStringResource = "Stop VoltBar Keep Awake"
+    static var description = IntentDescription("Turns off VoltBar Keep Awake immediately.")
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        guard let keepAwake = VoltBarIntentBridge.keepAwake else {
+            return .result(dialog: "VoltBar is not currently running.")
+        }
+        await MainActor.run {
+            keepAwake.setMode(.off)
+        }
+        return .result(dialog: "VoltBar Keep Awake stopped.")
+    }
+}
+
+@available(macOS 14.0, *)
+struct ToggleBurnRatePillIntent: AppIntent {
+    static var title: LocalizedStringResource = "Toggle VoltBar Floating Burn-Rate Pill"
+    static var description = IntentDescription("Shows or hides VoltBar's compact floating burn-rate overlay.")
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        await MainActor.run {
+            VoltBarIntentBridge.onToggleBurnRatePill?()
+        }
+        let visible = VoltBarIntentBridge.settings?.burnRateOverlayVisible ?? false
+        let msg = visible ? "Burn-Rate Pill shown." : "Burn-Rate Pill hidden."
+        return .result(dialog: IntentDialog(stringLiteral: msg))
+    }
+}
+
+@available(macOS 14.0, *)
 struct VoltBarShortcutsProvider: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
-            intent: GetBatteryStatusIntent(),
-            phrases: ["Get battery status in \(.applicationName)"],
+            intent: GetVoltBarStatusIntent(),
+            phrases: ["Get battery status in \(.applicationName)", "VoltBar status in \(.applicationName)"],
             shortTitle: "Battery Status",
             systemImageName: "bolt.circle"
         )
@@ -206,10 +296,22 @@ struct VoltBarShortcutsProvider: AppShortcutsProvider {
             systemImageName: "heart.circle"
         )
         AppShortcut(
-            intent: SetKeepAwakeDurationIntent(),
-            phrases: ["Set Keep Awake in \(.applicationName)"],
-            shortTitle: "Keep Awake",
+            intent: StartKeepAwakeIntent(),
+            phrases: ["Start Keep Awake in \(.applicationName)"],
+            shortTitle: "Start Keep Awake",
             systemImageName: "cup.and.saucer.fill"
+        )
+        AppShortcut(
+            intent: StopKeepAwakeIntent(),
+            phrases: ["Stop Keep Awake in \(.applicationName)"],
+            shortTitle: "Stop Keep Awake",
+            systemImageName: "moon.zzz"
+        )
+        AppShortcut(
+            intent: ToggleBurnRatePillIntent(),
+            phrases: ["Toggle burn rate pill in \(.applicationName)"],
+            shortTitle: "Burn-Rate Pill",
+            systemImageName: "pip"
         )
     }
 }
