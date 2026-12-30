@@ -10,12 +10,24 @@ struct SettingsTab: View {
     @EnvironmentObject private var history: HistoryStore
     @EnvironmentObject private var healthLog: HealthLogStore
     @EnvironmentObject private var adapterProfiles: AdapterProfileStore
+    @EnvironmentObject private var sleepTracker: SleepDrainTracker
+    @EnvironmentObject private var sessionApps: SessionAppTracker
     @EnvironmentObject private var webhooks: WebhookManager
     @EnvironmentObject private var uiState: UIState
     @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var searchFocused: Bool
+
+    private func matches(_ keywords: String) -> Bool {
+        let q = uiState.settingsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return true }
+        return keywords.lowercased().contains(q)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            settingsSearchBar
+
+            if matches("appearance liquid glass theme tint dark light") {
             SectionLabel(text: "Appearance & Liquid Glass")
             VoltCard(cornerRadius: 14, padding: 12, tint: .accentColor, interactive: true) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -80,7 +92,9 @@ struct SettingsTab: View {
                     }
                 }
             }
+            }
 
+            if matches("menu bar icon style ring bolt gauge spark stacked custom format token decimal percent watts temp time") {
             SectionLabel(text: "Menu Bar")
             VoltCard(cornerRadius: 14, padding: 12) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -89,7 +103,6 @@ struct SettingsTab: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                         LazyVGrid(columns: [
-                            GridItem(.flexible(), spacing: 6),
                             GridItem(.flexible(), spacing: 6),
                             GridItem(.flexible(), spacing: 6),
                             GridItem(.flexible(), spacing: 6)
@@ -194,6 +207,74 @@ struct SettingsTab: View {
                     }
                     Divider().opacity(0.4)
                     HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Stacked Two-Line Layout")
+                                .font(.system(size: 11.5))
+                            Text("Compact dual-row readout for notched displays")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.menuBarStackedLayout)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    if settings.menuBarStackedLayout {
+                        HStack(spacing: 8) {
+                            Picker("Top", selection: $settings.menuBarTopMetric) {
+                                ForEach(MenuBarTokenMetric.allCases) { m in
+                                    Text(m.title).tag(m)
+                                }
+                            }
+                            .font(.system(size: 10))
+                            Picker("Bottom", selection: $settings.menuBarBottomMetric) {
+                                ForEach(MenuBarTokenMetric.allCases) { m in
+                                    Text(m.title).tag(m)
+                                }
+                            }
+                            .font(.system(size: 10))
+                        }
+                    }
+                    if settings.menuBarMode == .custom {
+                        Divider().opacity(0.4)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Custom Token Format")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            TextField("{percent} · {watts}", text: $settings.menuBarCustomFormat)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 10.5, design: .monospaced))
+                            Text("Preview: \(MenuBarTokenFormatter.format(template: settings.menuBarCustomFormat, snapshot: monitor.snapshot, settings: settings))")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                            Text("Tokens: {percent} {watts} {temp} {time} {cycles} {health}")
+                                .font(.system(size: 8.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    Divider().opacity(0.4)
+                    HStack {
+                        Text("Decimal Precision")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.menuBarDecimalPrecision)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    HStack {
+                        Text("Hide Time on AC / Hold")
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: $settings.menuBarHideTimeOnAC)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+                    Divider().opacity(0.4)
+                    HStack {
                         Text("Temperature Unit")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
@@ -209,7 +290,9 @@ struct SettingsTab: View {
                     }
                 }
             }
+            }
 
+            if matches("alerts safety low battery high temp clamshell heat sleep drain keep awake critical notch hud external monitor mirroring screen capture") {
             SectionLabel(text: "Alerts & Safety")
             VoltCard(cornerRadius: 14, padding: 12) {
                 VStack(alignment: .leading, spacing: 9) {
@@ -471,15 +554,15 @@ struct SettingsTab: View {
                                             .font(.system(size: 10, weight: .semibold, design: .rounded))
                                             .padding(.horizontal, 9)
                                             .padding(.vertical, 4)
-                                            .foregroundStyle(sel ? Color.accentColor : Color.primary)
+                                            .foregroundStyle(sel ? Color.primary : Color.secondary)
                                             .background(
-                                                sel ? VoltPalette.selectedChipFill(colorScheme: colorScheme) : Color.primary.opacity(hovered ? 0.12 : 0.06),
+                                                Color.primary.opacity(sel ? 0.14 : (hovered ? 0.10 : 0.05)),
                                                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                                             )
                                             .overlay {
                                                 if sel {
                                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                        .strokeBorder(VoltPalette.selectedChipStroke(), lineWidth: 1)
+                                                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.22 : 0.18), lineWidth: 0.75)
                                                 }
                                             }
                                             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -496,7 +579,7 @@ struct SettingsTab: View {
                         if settings.hudStyle == .notch {
                             Button {
                                 Haptics.alignment()
-                                notchHUD.previewCycle()
+                                uiState.externalHudNote = notchHUD.previewCycle()
                             } label: {
                                 let hovered = uiState.hoveredControl == "hud.preview"
                                 HStack(spacing: 6) {
@@ -507,14 +590,14 @@ struct SettingsTab: View {
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(.primary)
                                 .background(
-                                    Color.accentColor.opacity(hovered ? 0.18 : 0.12),
+                                    Color.primary.opacity(hovered ? 0.14 : 0.09),
                                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 )
                                 .overlay {
                                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.75)
+                                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.10), lineWidth: 0.75)
                                 }
                                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                             }
@@ -522,11 +605,62 @@ struct SettingsTab: View {
                             .onHover { uiState.hoveredControl = $0 ? "hud.preview" : (uiState.hoveredControl == "hud.preview" ? nil : uiState.hoveredControl) }
                             .help("Cycles through Compact Wing, AirPods, and Alert notch HUD previews")
                             .accessibilityLabel("Preview Notch HUD")
+
+                            if let note = uiState.externalHudNote {
+                                Text(note)
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(VoltPalette.onHoldAmber)
+                            }
+                        }
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Show on External Monitors")
+                                    .font(.system(size: 11.5))
+                                Text("Show a floating Dynamic Island pill on external displays")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $settings.hudExternalMonitorsEnabled)
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                                .controlSize(.mini)
+                        }
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Suppress When Mirroring")
+                                    .font(.system(size: 11.5))
+                                Text("Mute non-critical HUD popups during presentations")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $settings.suppressHudWhenMirroring)
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                                .controlSize(.mini)
+                        }
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Hide from Screen Capture")
+                                    .font(.system(size: 11.5))
+                                Text("Sets sharingType = .none on HUD overlays")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $settings.hideHudFromScreenCapture)
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                                .controlSize(.mini)
                         }
                     }
                 }
             }
+            }
 
+            if matches("devices sync airpods bonjour local network usb ios") {
             SectionLabel(text: "Devices & Sync")
             VoltCard(cornerRadius: 14, padding: 12) {
                 VStack(alignment: .leading, spacing: 9) {
@@ -578,13 +712,19 @@ struct SettingsTab: View {
                     }
                 }
             }
+            }
 
-            SectionLabel(text: "Automation & Webhooks")
-            webhooksCard
+            if matches("automation webhooks scripts smart plug home assistant") {
+                SectionLabel(text: "Automation & Webhooks")
+                webhooksCard
+            }
 
-            SectionLabel(text: "Overview Layout")
-            overviewLayoutCard
+            if matches("overview layout reorder hide cards power budget last sleep unplug keep awake") {
+                SectionLabel(text: "Overview Layout")
+                overviewLayoutCard
+            }
 
+            if matches("general capacity unit time estimate clock haptics hotkey cli sparkle update backup diagnostics launch login ssd reset clear maintenance") {
             SectionLabel(text: "General")
             VoltCard(cornerRadius: 14, padding: 12) {
                 VStack(alignment: .leading, spacing: 9) {
@@ -677,6 +817,22 @@ struct SettingsTab: View {
                     }
 
                     Divider().opacity(0.4)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Show SSD Health")
+                                .font(.system(size: 11.5))
+                            Text("On-demand NVMe SMART wear & TBW on Power tab")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.showSsdHealth)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.mini)
+                    }
+
+                    Divider().opacity(0.4)
                     cliInstallRow
 
                     Divider().opacity(0.4)
@@ -739,9 +895,17 @@ struct SettingsTab: View {
                     }
                 }
             }
+            }
 
-            SectionLabel(text: "Custom Milestones")
-            customMilestonesCard
+            if matches("maintenance reset defaults clear history logs") {
+                SectionLabel(text: "Maintenance / Reset")
+                maintenanceCard
+            }
+
+            if matches("custom milestones") {
+                SectionLabel(text: "Custom Milestones")
+                customMilestonesCard
+            }
 
             Text("VoltBar uses public Apple frameworks and read-only SMC telemetry—no root helper, sudoers rules, or private frameworks.")
                 .font(.system(size: 10))
@@ -1213,6 +1377,89 @@ struct SettingsTab: View {
             }
             .buttonStyle(.plain)
             .onHover { uiState.hoveredControl = $0 ? "set.cli" : (uiState.hoveredControl == "set.cli" ? nil : uiState.hoveredControl) }
+        }
+    }
+
+    private var settingsSearchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField("Filter settings (⌘F)", text: $uiState.settingsSearchQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5))
+                .focused($searchFocused)
+            if !uiState.settingsSearchQuery.isEmpty {
+                Button {
+                    uiState.settingsSearchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.10), lineWidth: 0.75))
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("local.voltbar.focusSettingsSearch"))) { _ in
+            searchFocused = true
+        }
+    }
+
+    private var maintenanceCard: some View {
+        VoltCard(cornerRadius: 14, padding: 12) {
+            HStack(spacing: 8) {
+                Button {
+                    let alert = NSAlert()
+                    alert.messageText = "Reset Settings to Defaults?"
+                    alert.informativeText = "Resets all VoltBar preferences (vb.*) to defaults. Historical logs and Sparkle preferences are preserved."
+                    alert.alertStyle = .warning
+                    alert.addButton(withTitle: "Reset Settings")
+                    alert.addButton(withTitle: "Cancel")
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        settings.resetAllToDefaults()
+                    }
+                } label: {
+                    Text("Reset Settings")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    let alert = NSAlert()
+                    alert.messageText = "Clear History & Logs?"
+                    alert.informativeText = "Deletes rolling history, sleep sessions, app leaderboard, and saved chargers. Daily health log (health_log.jsonl) is preserved."
+                    alert.alertStyle = .warning
+                    alert.addButton(withTitle: "Clear Logs")
+                    alert.addButton(withTitle: "Cancel")
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        history.clearAll()
+                        sleepTracker.clearAll()
+                        sessionApps.clearAll()
+                        adapterProfiles.clearAll()
+                    }
+                } label: {
+                    Text("Clear History")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.red.opacity(0.24), lineWidth: 0.75))
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 

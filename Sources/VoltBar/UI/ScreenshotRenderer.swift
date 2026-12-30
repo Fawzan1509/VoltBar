@@ -167,6 +167,8 @@ enum ScreenshotRenderer {
         ])
         let webhooks = WebhookManager()
         let hardwareContext = HardwareContextMonitor()
+        let nvmeReader = NVMeSMARTReader()
+        let stressTester = ChargerStressTester()
         let sessionApps = SessionAppTracker()
         let airPods = PeripheralDevice(
             id: "preview-airpods-pro-2",
@@ -251,6 +253,8 @@ enum ScreenshotRenderer {
             .environmentObject(adapterProfiles)
             .environmentObject(webhooks)
             .environmentObject(hardwareContext)
+            .environmentObject(nvmeReader)
+            .environmentObject(stressTester)
             .environmentObject(sessionApps)
             .environmentObject(localSync)
             .environmentObject(sleepTracker)
@@ -270,6 +274,8 @@ enum ScreenshotRenderer {
             screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982),
             visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 944),
             hasNotch: true,
+            isBuiltin: true,
+            presentationStyle: .builtInNotch,
             notchWidth: 185,
             notchHeight: 38,
             hostWidth: 480,
@@ -298,6 +304,8 @@ enum ScreenshotRenderer {
             screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982),
             visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 944),
             hasNotch: true,
+            isBuiltin: true,
+            presentationStyle: .builtInNotch,
             notchWidth: 185,
             notchHeight: 38,
             hostWidth: 480,
@@ -309,6 +317,49 @@ enum ScreenshotRenderer {
         let expandedView = NotchIslandView(model: expandedModel, onHoverChanged: { _ in }, onDismiss: {})
             .background(Color(red: 0.14, green: 0.18, blue: 0.28))
         if !savePNG(view: expandedView, to: outURL.appendingPathComponent("notch-hud-expanded.png")) {
+            allOK = false
+        }
+
+        // External Monitor Floating Island previews (zero fake camera gap)
+        let extCompactModel = NotchHUDViewModel()
+        extCompactModel.metrics = NotchMetrics(
+            screenFrame: NSRect(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1920, height: 1055),
+            hasNotch: false,
+            isBuiltin: false,
+            presentationStyle: .externalFloatingIsland,
+            notchWidth: 0,
+            notchHeight: 0,
+            hostWidth: 480,
+            hostHeight: 74
+        )
+        extCompactModel.event = compactModel.event
+        extCompactModel.isExpanded = true
+        extCompactModel.contentVisible = true
+        let extCompactView = NotchIslandView(model: extCompactModel, onHoverChanged: { _ in }, onDismiss: {})
+            .background(Color(red: 0.14, green: 0.18, blue: 0.28))
+        if !savePNG(view: extCompactView, to: outURL.appendingPathComponent("external-island-compact.png")) {
+            allOK = false
+        }
+
+        let extExpandedModel = NotchHUDViewModel()
+        extExpandedModel.metrics = NotchMetrics(
+            screenFrame: NSRect(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1920, height: 1055),
+            hasNotch: false,
+            isBuiltin: false,
+            presentationStyle: .externalFloatingIsland,
+            notchWidth: 0,
+            notchHeight: 0,
+            hostWidth: 480,
+            hostHeight: 118
+        )
+        extExpandedModel.event = .airPods(device: airPods)
+        extExpandedModel.isExpanded = true
+        extExpandedModel.contentVisible = true
+        let extExpandedView = NotchIslandView(model: extExpandedModel, onHoverChanged: { _ in }, onDismiss: {})
+            .background(Color(red: 0.14, green: 0.18, blue: 0.28))
+        if !savePNG(view: extExpandedView, to: outURL.appendingPathComponent("external-island-expanded.png")) {
             allOK = false
         }
 

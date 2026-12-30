@@ -1,10 +1,18 @@
 import AppKit
+import CoreGraphics
 import Foundation
+
+enum NotchPresentationStyle: Equatable {
+    case builtInNotch
+    case externalFloatingIsland
+}
 
 struct NotchMetrics: Equatable {
     var screenFrame: NSRect
     var visibleFrame: NSRect
     var hasNotch: Bool
+    var isBuiltin: Bool
+    var presentationStyle: NotchPresentationStyle
     var notchWidth: CGFloat
     var notchHeight: CGFloat
     var hostWidth: CGFloat
@@ -12,7 +20,11 @@ struct NotchMetrics: Equatable {
 
     /// Top Y coordinate in Cocoa screen space where the panel's top edge should be pinned.
     var panelTopY: CGFloat {
-        hasNotch ? screenFrame.maxY : (visibleFrame.maxY - 6.0)
+        if presentationStyle == .builtInNotch {
+            return screenFrame.maxY
+        }
+        let menuBarHeight = max(0, screenFrame.maxY - visibleFrame.maxY)
+        return menuBarHeight > 0 ? (visibleFrame.maxY - 8.0) : (screenFrame.maxY - 12.0)
     }
 
     var panelFrame: NSRect {
@@ -22,7 +34,8 @@ struct NotchMetrics: Equatable {
     }
 }
 
-/// Computes exact MacBook hardware notch bounds using strictly public `NSScreen` APIs.
+/// Computes built-in MacBook notch bounds or external monitor floating Dynamic Island bounds
+/// using strictly public `AppKit` + `CoreGraphics` APIs. Never caches stale `NSScreen` references.
 enum NotchGeometry {
     static let horizontalShadowPadding: CGFloat = 44
     static let bottomShadowPadding: CGFloat = 34
@@ -32,13 +45,50 @@ enum NotchGeometry {
     static let maxHostHeight: CGFloat = maxIslandHeight + bottomShadowPadding // 166 pt
     static let fallbackNotchWidth: CGFloat = 185
 
-    static func resolve() -> NotchMetrics {
-        let screen = targetScreen()
-        let frame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1512, height: 982)
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1512, height: 944)
-        let topInset = screen?.safeAreaInsets.top ?? 0
+    static func isBuiltinDisplay(_ screen: NSScreen) -> Bool {
+        guard let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            return screen.safeAreaInsets.top > 0
+        }
+        return CGDisplayIsBuiltin(CGDirectDisplayID(num.uint32Value)) != 0
+    }
 
-        if let screen, topInset > 0 {
+    /// Resolves the target screen metrics for presenting a HUD right now.
+    /// Returns `nil` when external monitor HUD is disabled and no built-in display is online (clamshell mode).
+    static func resolve(allowExternal: Bool = true) -> NotchMetrics? {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else {
+            return fallbackMetrics()
+        }
+
+        let mouse = NSEvent.mouseLocation
+        let activeScreen = screens.first(where: { $0.frame.contains(mouse) })
+            ?? NSScreen.main
+            ?? screens[0]
+
+        let target: NSScreen
+        if allowExternal {
+            target = activeScreen
+        } else {
+            if isBuiltinDisplay(activeScreen) {
+                target = activeScreen
+            } else if let builtIn = screens.first(where: { isBuiltinDisplay($0) }) {
+                target = builtIn
+            } else {
+                // Clamshell mode with external display(s) only and external HUD disabled
+                return nil
+            }
+        }
+
+        return metrics(for: target)
+    }
+
+    static func metrics(for screen: NSScreen) -> NotchMetrics {
+        let frame = screen.frame
+        let visible = screen.visibleFrame
+        let topInset = screen.safeAreaInsets.top
+        let builtin = isBuiltinDisplay(screen)
+
+        if builtin && topInset > 0 {
             let computedWidth: CGFloat
             if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
                 let raw = frame.width - left.width - right.width
@@ -50,6 +100,8 @@ enum NotchGeometry {
                 screenFrame: frame,
                 visibleFrame: visible,
                 hasNotch: true,
+                isBuiltin: true,
+                presentationStyle: .builtInNotch,
                 notchWidth: computedWidth,
                 notchHeight: topInset,
                 hostWidth: min(max(maxHostWidth, computedWidth + 240), frame.width),
@@ -57,30 +109,31 @@ enum NotchGeometry {
             )
         }
 
-        // Non-notched or external display fallback: sleek floating capsule anchored 6 pt below menu bar.
+        // External or non-notched display: purpose-built Floating Dynamic Island Pill (no fake camera gap)
         return NotchMetrics(
             screenFrame: frame,
             visibleFrame: visible,
             hasNotch: false,
-            notchWidth: 112,
+            isBuiltin: builtin,
+            presentationStyle: .externalFloatingIsland,
+            notchWidth: 0,
             notchHeight: 0,
             hostWidth: min(maxHostWidth, frame.width),
-            hostHeight: maxHostHeight
+            hostHeight: 140
         )
     }
 
-    private static func targetScreen() -> NSScreen? {
-        let screens = NSScreen.screens
-        guard !screens.isEmpty else { return NSScreen.main }
-        // Prefer built-in notched display if active
-        if let notched = screens.first(where: { $0.safeAreaInsets.top > 0 }) {
-            return notched
-        }
-        // Otherwise pick the display currently containing the mouse cursor
-        let mouse = NSEvent.mouseLocation
-        if let underMouse = screens.first(where: { $0.frame.contains(mouse) }) {
-            return underMouse
-        }
-        return NSScreen.main ?? screens.first
+    static func fallbackMetrics() -> NotchMetrics {
+        NotchMetrics(
+            screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 944),
+            hasNotch: true,
+            isBuiltin: true,
+            presentationStyle: .builtInNotch,
+            notchWidth: fallbackNotchWidth,
+            notchHeight: 38,
+            hostWidth: maxHostWidth,
+            hostHeight: maxHostHeight
+        )
     }
 }

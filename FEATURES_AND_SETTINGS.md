@@ -1,6 +1,6 @@
-# VoltBar — Features & Settings Guide (v1.9.0)
+# VoltBar — Features & Settings Guide (v2.0.0)
 
-**VoltBar** (`v1.9.0`, bundle ID `local.voltbar.app`) is a native macOS menu bar battery, power, and peripheral monitoring utility built with Swift, SwiftUI, AppKit, Charts, IOKit, CoreBluetooth, IOBluetooth, Network, Sparkle 2, UserNotifications, ServiceManagement, AppIntents, WidgetKit, Carbon, and Darwin `libproc`.
+**VoltBar** (`v2.0.0`, bundle ID `local.voltbar.app`) is a native macOS menu bar battery, power, and peripheral monitoring utility built with Swift, SwiftUI, AppKit, Charts, IOKit, CoreBluetooth, IOBluetooth, Network, Sparkle 2, UserNotifications, ServiceManagement, AppIntents, WidgetKit, Carbon, and Darwin `libproc`.
 
 - **Minimum OS:** macOS 14.0 (native Liquid Glass via `NSGlassEffectView` on macOS 26+, interactive glass on macOS 27+)
 - **Architecture:** `arm64` menu bar agent (`LSUIElement = true`) + shared `VoltBarCore` library + bundled `voltbar` CLI + `VoltBarWidgets` extension
@@ -151,6 +151,16 @@
 | Hidden Device IDs | `vb.hiddenDeviceIDs` | `[String]` | Array of device IDs | `[]` |
 | Global Shortcut (legacy) | `vb.globalShortcutEnabled` | `Bool` | `true` / `false` | `false` |
 | Global Hotkey | `vb.globalHotkey` | `String` | `off`, `optionCmdV`, `controlOptionV`, `optionShiftV` | `off` |
+| Stacked Menu Bar Layout | `vb.menuBarStackedLayout` | `Bool` | `true` / `false` | `false` |
+| Stacked Top Metric | `vb.menuBarTopMetric` | `String` | `percent`, `watts`, `temp`, `time`, `cycles`, `health` | `percent` |
+| Stacked Bottom Metric | `vb.menuBarBottomMetric` | `String` | `percent`, `watts`, `temp`, `time`, `cycles`, `health` | `watts` |
+| Custom Menu Bar Format | `vb.menuBarCustomFormat` | `String` | Token template | `"{percent} · {watts}"` |
+| Decimal Precision | `vb.menuBarDecimalPrecision` | `Bool` | `true` / `false` | `false` |
+| Hide Time on AC / Hold | `vb.menuBarHideTimeOnAC` | `Bool` | `true` / `false` | `true` |
+| Show SSD Health | `vb.showSsdHealth` | `Bool` | `true` / `false` | `true` |
+| External Monitor Island | `vb.hudExternalMonitorsEnabled` | `Bool` | `true` / `false` | `true` |
+| Suppress When Mirroring | `vb.suppressHudWhenMirroring` | `Bool` | `true` / `false` | `true` |
+| Hide from Screen Capture | `vb.hideHudFromScreenCapture` | `Bool` | `true` / `false` | `false` |
 | Clamshell Heat Guard | `vb.clamshellHeatGuardEnabled` | `Bool` | `true` / `false` | `true` |
 | Auto-Expand Menu Bar | `vb.menuBarAutoExpand` | `Bool` | `true` / `false` | `false` |
 | Low Time Alert | `vb.lowTimeAlertEnabled` | `Bool` | `true` / `false` | `false` |

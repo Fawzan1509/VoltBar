@@ -157,29 +157,44 @@ public final class HardwareTelemetryReader {
                     }
                 }
 
-                // Phase 1.2: LifetimeData
-                if let ltDict = bData?["LifetimeData"] as? [String: Any] {
-                    let opHrs = (ltDict["TotalOperatingTime"] as? NSNumber)?.intValue
-                    let maxT = (ltDict["MaximumTemperature"] as? NSNumber).flatMap { Self.decodeLifetimeTemp($0.doubleValue) }
-                    let minT = (ltDict["MinimumTemperature"] as? NSNumber).flatMap { Self.decodeLifetimeTemp($0.doubleValue) }
-                    let maxChg = (ltDict["MaximumChargeCurrent"] as? NSNumber).flatMap { v -> Double? in
-                        let a = abs(v.doubleValue) / 1000.0
-                        return a > 0 && a < 30 ? a : nil
+                // Phase 1.2: LifetimeData + High-SOC / Controller telemetry
+                let ltDict = bData?["LifetimeData"] as? [String: Any]
+                let opHrs = (ltDict?["TotalOperatingTime"] as? NSNumber)?.intValue
+                let maxT = (ltDict?["MaximumTemperature"] as? NSNumber).flatMap { Self.decodeLifetimeTemp($0.doubleValue) }
+                let minT = (ltDict?["MinimumTemperature"] as? NSNumber).flatMap { Self.decodeLifetimeTemp($0.doubleValue) }
+                let maxChg = (ltDict?["MaximumChargeCurrent"] as? NSNumber).flatMap { v -> Double? in
+                    let a = abs(v.doubleValue) / 1000.0
+                    return a > 0 && a < 30 ? a : nil
+                }
+                let maxDis = (ltDict?["MaximumDischargeCurrent"] as? NSNumber).flatMap { v -> Double? in
+                    let a = abs(v.doubleValue) / 1000.0
+                    return a > 0 && a < 40 ? a : nil
+                }
+                let highSocBands = (ltDict?["TimeAtHighSoc"] as? Data).flatMap(Self.decodeTimeAtHighSoc)
+                let disconnectCount = (dict["BatteryCellDisconnectCount"] as? NSNumber)?.intValue
+                let fwVersion: String? = {
+                    if let s = dict["GasGaugeFirmwareVersion"] as? String {
+                        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return t.isEmpty ? nil : t
                     }
-                    let maxDis = (ltDict["MaximumDischargeCurrent"] as? NSNumber).flatMap { v -> Double? in
-                        let a = abs(v.doubleValue) / 1000.0
-                        return a > 0 && a < 40 ? a : nil
+                    if let n = dict["GasGaugeFirmwareVersion"] as? NSNumber {
+                        let v = n.uint32Value
+                        return v > 0 ? String(format: "0x%X", v) : nil
                     }
-                    let stats = LifetimeStats(
-                        totalOperatingHours: opHrs.flatMap { $0 > 0 ? $0 : nil },
-                        maxTemperatureC: maxT,
-                        minTemperatureC: minT,
-                        maxChargeCurrentA: maxChg,
-                        maxDischargeCurrentA: maxDis
-                    )
-                    if stats.hasAnyValue {
-                        snap.lifetimeStats = stats
-                    }
+                    return nil
+                }()
+                let stats = LifetimeStats(
+                    totalOperatingHours: opHrs.flatMap { $0 > 0 ? $0 : nil },
+                    maxTemperatureC: maxT,
+                    minTemperatureC: minT,
+                    maxChargeCurrentA: maxChg,
+                    maxDischargeCurrentA: maxDis,
+                    timeAtHighSocHours: highSocBands,
+                    cellDisconnectCount: disconnectCount.flatMap { $0 >= 0 && $0 < 10000 ? $0 : nil },
+                    gasGaugeFirmwareVersion: fwVersion
+                )
+                if stats.hasAnyValue {
+                    snap.lifetimeStats = stats
                 }
 
                 // Phase 1.3: PowerTelemetryData (negotiated USB-PD input)
@@ -234,6 +249,26 @@ public final class HardwareTelemetryReader {
             return n.int64Value
         }
         return nil
+    }
+
+    private static func decodeTimeAtHighSoc(_ data: Data) -> [Double]? {
+        guard data.count >= 4, data.count % 4 == 0 else { return nil }
+        let bytes = [UInt8](data)
+        let count = bytes.count / 4
+        var values: [Double] = []
+        values.reserveCapacity(count)
+        for i in 0..<count {
+            let base = i * 4
+            let raw = UInt32(bytes[base])
+                | (UInt32(bytes[base + 1]) << 8)
+                | (UInt32(bytes[base + 2]) << 16)
+                | (UInt32(bytes[base + 3]) << 24)
+            // AppleSmartBattery TimeAtHighSoc counters are stored in minutes (or seconds on older controllers);
+            // reject absurd values (> ~15 years of minutes) and convert to hours.
+            guard raw < 8_000_000 else { return nil }
+            values.append(Double(raw) / 60.0)
+        }
+        return values.contains(where: { $0 > 0 }) ? values : nil
     }
 
     private static func decodeLifetimeTemp(_ raw: Double) -> Double? {

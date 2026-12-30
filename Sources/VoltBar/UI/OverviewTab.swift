@@ -307,6 +307,16 @@ struct OverviewTab: View {
         .buttonStyle(.plain)
         .onHover { uiState.hoveredControl = $0 ? "hero.watts" : (uiState.hoveredControl == "hero.watts" ? nil : uiState.hoveredControl) }
         .help("View Power (W) history")
+        .contextMenu {
+            Button("Copy Value") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            Button("Copy Label & Value") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("Battery Power: \(text)", forType: .string)
+            }
+        }
     }
 
     private func phasePill(_ phase: ChargePhase) -> some View {
@@ -490,6 +500,16 @@ struct OverviewTab: View {
         .help(helpText)
         .accessibilityLabel(title)
         .accessibilityValue("\(value), \(detail)")
+        .contextMenu {
+            Button("Copy Value") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(value, forType: .string)
+            }
+            Button("Copy Label & Value") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("\(title): \(value) (\(detail))", forType: .string)
+            }
+        }
     }
 
     private var powerBudgetCard: some View {

@@ -21,6 +21,12 @@ final class AdapterProfileStore: ObservableObject {
         self.profiles = previewProfiles
     }
 
+    func clearAll() {
+        profiles.removeAll()
+        lastAdapterID = nil
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+
     func record(snapshot: BatterySnapshot) {
         guard snapshot.isPluggedIn, let adapter = snapshot.adapter, (adapter.watts > 0 || !adapter.name.isEmpty) else {
             lastPluggedIn = false
@@ -94,6 +100,15 @@ final class AdapterProfileStore: ObservableObject {
     func remove(id: String) {
         profiles.removeAll { $0.id == id }
         save()
+    }
+
+    func recordPeakWatts(for adapter: PowerAdapterInfo, peakWatts: Double) {
+        let id = Self.profileID(for: adapter)
+        if let idx = profiles.firstIndex(where: { $0.id == id }) {
+            profiles[idx].peakObservedW = max(profiles[idx].peakObservedW, peakWatts)
+            profiles[idx].lastUsed = Date()
+            save()
+        }
     }
 
     func replaceProfiles(_ incoming: [AdapterProfile]) {

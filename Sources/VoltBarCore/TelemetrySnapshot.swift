@@ -1,8 +1,8 @@
 import Foundation
 
 public enum VoltBarVersion {
-    public static let marketing = "1.9.0"
-    public static let build = "12"
+    public static let marketing = "2.0.0"
+    public static let build = "13"
 }
 
 public enum CellBalanceStatus: String, Codable, Equatable {
@@ -40,19 +40,28 @@ public struct LifetimeStats: Codable, Equatable {
     public var minTemperatureC: Double?
     public var maxChargeCurrentA: Double?
     public var maxDischargeCurrentA: Double?
+    public var timeAtHighSocHours: [Double]?
+    public var cellDisconnectCount: Int?
+    public var gasGaugeFirmwareVersion: String?
 
     public init(
         totalOperatingHours: Int? = nil,
         maxTemperatureC: Double? = nil,
         minTemperatureC: Double? = nil,
         maxChargeCurrentA: Double? = nil,
-        maxDischargeCurrentA: Double? = nil
+        maxDischargeCurrentA: Double? = nil,
+        timeAtHighSocHours: [Double]? = nil,
+        cellDisconnectCount: Int? = nil,
+        gasGaugeFirmwareVersion: String? = nil
     ) {
         self.totalOperatingHours = totalOperatingHours
         self.maxTemperatureC = maxTemperatureC
         self.minTemperatureC = minTemperatureC
         self.maxChargeCurrentA = maxChargeCurrentA
         self.maxDischargeCurrentA = maxDischargeCurrentA
+        self.timeAtHighSocHours = timeAtHighSocHours
+        self.cellDisconnectCount = cellDisconnectCount
+        self.gasGaugeFirmwareVersion = gasGaugeFirmwareVersion
     }
 
     public var hasAnyValue: Bool {
@@ -60,7 +69,10 @@ public struct LifetimeStats: Codable, Equatable {
         maxTemperatureC != nil ||
         minTemperatureC != nil ||
         maxChargeCurrentA != nil ||
-        maxDischargeCurrentA != nil
+        maxDischargeCurrentA != nil ||
+        (timeAtHighSocHours?.isEmpty == false) ||
+        cellDisconnectCount != nil ||
+        gasGaugeFirmwareVersion != nil
     }
 }
 

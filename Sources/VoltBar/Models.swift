@@ -42,6 +42,7 @@ enum MenuBarDisplayMode: String, CaseIterable, Identifiable {
     case clockTime
     case temperature
     case iconPercentWatts
+    case custom
 
     var id: String { rawValue }
 
@@ -55,12 +56,54 @@ enum MenuBarDisplayMode: String, CaseIterable, Identifiable {
         case .clockTime: return "Clock"
         case .temperature: return "Temp"
         case .iconPercentWatts: return "% + W"
+        case .custom: return "Custom"
         }
     }
 
     var requiresFastPolling: Bool {
-        self == .watts || self == .iconPercentWatts
+        self == .watts || self == .iconPercentWatts || self == .custom
     }
+}
+
+enum MenuBarTokenMetric: String, CaseIterable, Identifiable {
+    case percent
+    case watts
+    case temp
+    case time
+    case cycles
+    case health
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .percent: return "Charge %"
+        case .watts: return "Watts"
+        case .temp: return "Temp"
+        case .time: return "Time"
+        case .cycles: return "Cycles"
+        case .health: return "Health"
+        }
+    }
+}
+
+struct NVMeSMARTInfo: Equatable {
+    var percentageUsed: Int
+    var remainingHealthPercent: Int
+    var totalWrittenTB: Double
+    var powerOnHours: UInt64
+    var temperatureC: Double?
+}
+
+struct ChargerStressResult: Equatable {
+    var peakWatts: Double
+    var avgVoltageV: Double
+    var minVoltageV: Double
+    var maxVoltageV: Double
+    var tempRiseC: Double?
+    var throttledNote: String?
+    var durationSeconds: Int
+    var completedAt: Date
 }
 
 enum MenuBarIconStyle: String, CaseIterable, Identifiable {
@@ -945,6 +988,9 @@ final class UIState: ObservableObject {
     @Published var newMilestoneDirection: CustomMilestone.Direction = .falling
     @Published var newMilestoneSound: Bool = false
     @Published var usbPowerExpanded: Bool = true
+    @Published var settingsSearchQuery: String = ""
+    @Published var externalHudNote: String? = nil
+    @Published var ssdExpanded: Bool = false
 }
 
 final class AppSettings: ObservableObject {
@@ -1091,6 +1137,36 @@ final class AppSettings: ObservableObject {
     @Published var clamshellHeatGuardEnabled: Bool {
         didSet { defaults.set(clamshellHeatGuardEnabled, forKey: "vb.clamshellHeatGuardEnabled") }
     }
+    @Published var menuBarStackedLayout: Bool {
+        didSet { defaults.set(menuBarStackedLayout, forKey: "vb.menuBarStackedLayout") }
+    }
+    @Published var menuBarTopMetric: MenuBarTokenMetric {
+        didSet { defaults.set(menuBarTopMetric.rawValue, forKey: "vb.menuBarTopMetric") }
+    }
+    @Published var menuBarBottomMetric: MenuBarTokenMetric {
+        didSet { defaults.set(menuBarBottomMetric.rawValue, forKey: "vb.menuBarBottomMetric") }
+    }
+    @Published var menuBarCustomFormat: String {
+        didSet { defaults.set(menuBarCustomFormat, forKey: "vb.menuBarCustomFormat") }
+    }
+    @Published var menuBarDecimalPrecision: Bool {
+        didSet { defaults.set(menuBarDecimalPrecision, forKey: "vb.menuBarDecimalPrecision") }
+    }
+    @Published var menuBarHideTimeOnAC: Bool {
+        didSet { defaults.set(menuBarHideTimeOnAC, forKey: "vb.menuBarHideTimeOnAC") }
+    }
+    @Published var showSsdHealth: Bool {
+        didSet { defaults.set(showSsdHealth, forKey: "vb.showSsdHealth") }
+    }
+    @Published var hudExternalMonitorsEnabled: Bool {
+        didSet { defaults.set(hudExternalMonitorsEnabled, forKey: "vb.hudExternalMonitorsEnabled") }
+    }
+    @Published var suppressHudWhenMirroring: Bool {
+        didSet { defaults.set(suppressHudWhenMirroring, forKey: "vb.suppressHudWhenMirroring") }
+    }
+    @Published var hideHudFromScreenCapture: Bool {
+        didSet { defaults.set(hideHudFromScreenCapture, forKey: "vb.hideHudFromScreenCapture") }
+    }
     @Published var globalHotkey: GlobalHotkeyOption {
         didSet {
             defaults.set(globalHotkey.rawValue, forKey: "vb.globalHotkey")
@@ -1174,6 +1250,16 @@ final class AppSettings: ObservableObject {
             "vb.globalShortcutEnabled": false,
             "vb.globalHotkey": GlobalHotkeyOption.off.rawValue,
             "vb.clamshellHeatGuardEnabled": true,
+            "vb.menuBarStackedLayout": false,
+            "vb.menuBarTopMetric": MenuBarTokenMetric.percent.rawValue,
+            "vb.menuBarBottomMetric": MenuBarTokenMetric.watts.rawValue,
+            "vb.menuBarCustomFormat": "{percent} · {watts}",
+            "vb.menuBarDecimalPrecision": false,
+            "vb.menuBarHideTimeOnAC": true,
+            "vb.showSsdHealth": true,
+            "vb.hudExternalMonitorsEnabled": true,
+            "vb.suppressHudWhenMirroring": true,
+            "vb.hideHudFromScreenCapture": false,
             "vb.showClockTimeEstimate": true,
             "vb.floatingHudAlertsEnabled": false,
             "vb.menuBarAutoExpand": false,
@@ -1245,6 +1331,16 @@ final class AppSettings: ObservableObject {
         self.hasCompletedWelcome = defaults.bool(forKey: "vb.hasCompletedWelcome")
         self.hudStyle = HUDStyle(rawValue: defaults.string(forKey: "vb.hudStyle") ?? "") ?? .notch
         self.clamshellHeatGuardEnabled = defaults.bool(forKey: "vb.clamshellHeatGuardEnabled")
+        self.menuBarStackedLayout = defaults.bool(forKey: "vb.menuBarStackedLayout")
+        self.menuBarTopMetric = MenuBarTokenMetric(rawValue: defaults.string(forKey: "vb.menuBarTopMetric") ?? "") ?? .percent
+        self.menuBarBottomMetric = MenuBarTokenMetric(rawValue: defaults.string(forKey: "vb.menuBarBottomMetric") ?? "") ?? .watts
+        self.menuBarCustomFormat = defaults.string(forKey: "vb.menuBarCustomFormat") ?? "{percent} · {watts}"
+        self.menuBarDecimalPrecision = defaults.bool(forKey: "vb.menuBarDecimalPrecision")
+        self.menuBarHideTimeOnAC = defaults.bool(forKey: "vb.menuBarHideTimeOnAC")
+        self.showSsdHealth = defaults.bool(forKey: "vb.showSsdHealth")
+        self.hudExternalMonitorsEnabled = defaults.bool(forKey: "vb.hudExternalMonitorsEnabled")
+        self.suppressHudWhenMirroring = defaults.bool(forKey: "vb.suppressHudWhenMirroring")
+        self.hideHudFromScreenCapture = defaults.bool(forKey: "vb.hideHudFromScreenCapture")
         if let rawHK = defaults.string(forKey: "vb.globalHotkey"),
            let opt = GlobalHotkeyOption(rawValue: rawHK) {
             self.globalHotkey = opt
@@ -1257,6 +1353,15 @@ final class AppSettings: ObservableObject {
         } else {
             self.customMilestones = []
         }
+    }
+
+    /// Removes all `vb.*` preferences while preserving Sparkle updater state and log files.
+    func resetAllToDefaults() {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("vb.") {
+            if key == "vb.pendingSleepSnapshot" || key == "vb.lastChargeSession" { continue }
+            defaults.removeObject(forKey: key)
+        }
+        reloadFromDefaults()
     }
 
     func reloadFromDefaults() {
@@ -1307,6 +1412,16 @@ final class AppSettings: ObservableObject {
         self.hasCompletedWelcome = defaults.bool(forKey: "vb.hasCompletedWelcome")
         self.hudStyle = HUDStyle(rawValue: defaults.string(forKey: "vb.hudStyle") ?? "") ?? .notch
         self.clamshellHeatGuardEnabled = defaults.bool(forKey: "vb.clamshellHeatGuardEnabled")
+        self.menuBarStackedLayout = defaults.bool(forKey: "vb.menuBarStackedLayout")
+        self.menuBarTopMetric = MenuBarTokenMetric(rawValue: defaults.string(forKey: "vb.menuBarTopMetric") ?? "") ?? .percent
+        self.menuBarBottomMetric = MenuBarTokenMetric(rawValue: defaults.string(forKey: "vb.menuBarBottomMetric") ?? "") ?? .watts
+        self.menuBarCustomFormat = defaults.string(forKey: "vb.menuBarCustomFormat") ?? "{percent} · {watts}"
+        self.menuBarDecimalPrecision = defaults.bool(forKey: "vb.menuBarDecimalPrecision")
+        self.menuBarHideTimeOnAC = defaults.bool(forKey: "vb.menuBarHideTimeOnAC")
+        self.showSsdHealth = defaults.bool(forKey: "vb.showSsdHealth")
+        self.hudExternalMonitorsEnabled = defaults.bool(forKey: "vb.hudExternalMonitorsEnabled")
+        self.suppressHudWhenMirroring = defaults.bool(forKey: "vb.suppressHudWhenMirroring")
+        self.hideHudFromScreenCapture = defaults.bool(forKey: "vb.hideHudFromScreenCapture")
         if let rawHK = defaults.string(forKey: "vb.globalHotkey"),
            let opt = GlobalHotkeyOption(rawValue: rawHK) {
             self.globalHotkey = opt

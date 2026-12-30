@@ -60,15 +60,18 @@ struct VoltBarWidgetRing: View {
                 .trim(from: 0, to: CGFloat(max(0, min(100, percent))) / 100.0)
                 .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
+                .widgetAccentable()
             VStack(spacing: 1) {
                 if let symbol {
                     Image(systemName: symbol)
                         .font(.system(size: diameter * 0.16, weight: .bold))
                         .foregroundStyle(color)
+                        .widgetAccentable()
                 }
                 Text("\(percent)%")
                     .font(.system(size: diameter * 0.25, weight: .bold, design: .rounded))
                     .monospacedDigit()
+                    .widgetAccentable()
             }
         }
         .frame(width: diameter, height: diameter)

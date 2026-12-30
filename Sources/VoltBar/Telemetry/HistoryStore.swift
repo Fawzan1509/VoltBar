@@ -293,6 +293,19 @@ final class HistoryStore: ObservableObject {
         )
     }
 
+    func clearAll() {
+        samples.removeAll()
+        careScore = nil
+        lastSampleDate = nil
+        lastPercent = nil
+        lastPlugged = nil
+        lastCareScoreDayKey = nil
+        calStage = .idle
+        if let fileURL {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
     func exportCSV() -> String {
         var lines = ["timestamp,percent,plugged_in,charging,power_w,temp_c,health_percent"]
         let iso = ISO8601DateFormatter()

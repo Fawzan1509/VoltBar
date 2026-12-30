@@ -21,6 +21,8 @@ final class MenuBarPanelController: NSObject {
     private let adapterProfiles: AdapterProfileStore
     private let webhooks: WebhookManager
     private let hardwareContext: HardwareContextMonitor
+    private let nvmeReader: NVMeSMARTReader
+    private let stressTester: ChargerStressTester
     private let sessionApps: SessionAppTracker
     private let localSync: LocalSyncManager
     private let sleepTracker: SleepDrainTracker
@@ -33,6 +35,7 @@ final class MenuBarPanelController: NSObject {
     private var cancellables = Set<AnyCancellable>()
     private var eventMonitor: Any?
     private var localKeyMonitor: Any?
+    private var localClickMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private let panelWidth: CGFloat = VoltBarMetrics.panelWidth
     private let panelHeight: CGFloat = VoltBarMetrics.panelHeight
@@ -49,6 +52,8 @@ final class MenuBarPanelController: NSObject {
         adapterProfiles: AdapterProfileStore,
         webhooks: WebhookManager,
         hardwareContext: HardwareContextMonitor,
+        nvmeReader: NVMeSMARTReader,
+        stressTester: ChargerStressTester,
         sessionApps: SessionAppTracker,
         localSync: LocalSyncManager,
         sleepTracker: SleepDrainTracker,
@@ -68,6 +73,8 @@ final class MenuBarPanelController: NSObject {
         self.adapterProfiles = adapterProfiles
         self.webhooks = webhooks
         self.hardwareContext = hardwareContext
+        self.nvmeReader = nvmeReader
+        self.stressTester = stressTester
         self.sessionApps = sessionApps
         self.localSync = localSync
         self.sleepTracker = sleepTracker
@@ -99,6 +106,7 @@ final class MenuBarPanelController: NSObject {
     }
 
     deinit {
+        removeMonitors()
         if let obs = screenObserver {
             NotificationCenter.default.removeObserver(obs)
         }
@@ -130,6 +138,8 @@ final class MenuBarPanelController: NSObject {
         .environmentObject(adapterProfiles)
         .environmentObject(webhooks)
         .environmentObject(hardwareContext)
+        .environmentObject(nvmeReader)
+        .environmentObject(stressTester)
         .environmentObject(sessionApps)
         .environmentObject(localSync)
         .environmentObject(sleepTracker)
@@ -236,6 +246,21 @@ final class MenuBarPanelController: NSObject {
                 self?.hotKey?.setOption(opt)
             }
             .store(in: &cancellables)
+
+        Publishers.MergeMany(
+            settings.$menuBarStackedLayout.map { _ in () }.eraseToAnyPublisher(),
+            settings.$menuBarTopMetric.map { _ in () }.eraseToAnyPublisher(),
+            settings.$menuBarBottomMetric.map { _ in () }.eraseToAnyPublisher(),
+            settings.$menuBarCustomFormat.map { _ in () }.eraseToAnyPublisher(),
+            settings.$menuBarDecimalPrecision.map { _ in () }.eraseToAnyPublisher(),
+            settings.$menuBarHideTimeOnAC.map { _ in () }.eraseToAnyPublisher()
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] in
+            guard let self else { return }
+            self.updateStatusItem(with: self.monitor.snapshot)
+        }
+        .store(in: &cancellables)
     }
 
     private func effectiveMenuBarMode(for snap: BatterySnapshot) -> MenuBarDisplayMode {
@@ -248,6 +273,19 @@ final class MenuBarPanelController: NSObject {
     private func updateStatusItem(with snap: BatterySnapshot) {
         guard let button = statusItem.button else { return }
         let mode = effectiveMenuBarMode(for: snap)
+
+        if settings.menuBarStackedLayout {
+            let top = MenuBarTokenFormatter.value(for: settings.menuBarTopMetric, snapshot: snap, settings: settings)
+            let bot = MenuBarTokenFormatter.value(for: settings.menuBarBottomMetric, snapshot: snap, settings: settings)
+            button.image = MenuBarIconRenderer.renderStacked(
+                top: top.isEmpty ? "—" : top,
+                bottom: bot.isEmpty ? (snap.isPluggedIn ? "AC" : "—") : bot
+            )
+            button.imagePosition = .imageOnly
+            button.title = ""
+            return
+        }
+
         let icon = MenuBarIconRenderer.render(
             style: settings.menuBarIconStyle,
             snapshot: snap,
@@ -267,12 +305,12 @@ final class MenuBarPanelController: NSObject {
         case .percent:
             button.image = nil
             button.imagePosition = .noImage
-            button.title = snap.hasBattery ? "\(snap.percent)%" : "AC"
+            button.title = MenuBarTokenFormatter.value(for: .percent, snapshot: snap, settings: settings)
             button.font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .medium)
         case .iconAndPercent:
             button.image = icon
             button.imagePosition = .imageLeading
-            button.title = snap.hasBattery ? "\(gap)\(snap.percent)%" : "\(gap)AC"
+            button.title = "\(gap)\(MenuBarTokenFormatter.value(for: .percent, snapshot: snap, settings: settings))"
             button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         case .watts:
             button.image = icon
@@ -295,7 +333,7 @@ final class MenuBarPanelController: NSObject {
             button.image = icon
             button.imagePosition = .imageLeading
             if let temp = snap.effectiveTemperatureC {
-                button.title = "\(gap)\(settings.tempUnit.format(temp, decimals: 0))"
+                button.title = "\(gap)\(settings.tempUnit.format(temp, decimals: settings.menuBarDecimalPrecision ? 1 : 0))"
             } else {
                 button.title = snap.hasBattery ? "\(gap)\(snap.percent)%" : "\(gap)AC"
             }
@@ -308,6 +346,12 @@ final class MenuBarPanelController: NSObject {
             } else {
                 button.title = String(format: "%@%.1fW", gap, watts)
             }
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        case .custom:
+            button.image = icon
+            button.imagePosition = .imageLeading
+            let formatted = MenuBarTokenFormatter.format(template: settings.menuBarCustomFormat, snapshot: snap, settings: settings)
+            button.title = "\(gap)\(formatted)"
             button.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
         }
     }
@@ -503,8 +547,8 @@ final class MenuBarPanelController: NSObject {
             panel.setFrame(NSRect(x: origin.x, y: origin.y, width: panelWidth, height: panelHeight), display: true)
         }
         panel.alphaValue = 0
-        panel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        // Passive focus discipline: order front without stealing keyboard focus from active apps/terminals.
+        panel.orderFront(nil)
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.16
@@ -521,6 +565,9 @@ final class MenuBarPanelController: NSObject {
         if settings.selectedTab == .power {
             hardwareContext.refresh()
             processEnergy.start()
+            if settings.showSsdHealth {
+                nvmeReader.refreshIfNeeded(force: false)
+            }
         }
         if uiState.sleepBlockersExpanded {
             keepAwake.refreshSleepBlockers()
@@ -539,6 +586,8 @@ final class MenuBarPanelController: NSObject {
         uiState.hoveredControl = nil
         uiState.scrubbedSampleID = nil
         uiState.lastHapticSampleID = nil
+        uiState.settingsSearchQuery = ""
+        uiState.externalHudNote = nil
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.12
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
@@ -553,6 +602,15 @@ final class MenuBarPanelController: NSObject {
         eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard let self, self.panel.isVisible, !self.uiState.isPinned else { return }
             self.closePanel()
+        }
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            guard let self, self.panel.isVisible, event.window === self.panel else { return event }
+            if let hit = self.panel.contentView?.hitTest(event.locationInWindow),
+               hit is NSTextField || hit is NSTextView || hit.superview is NSTextField {
+                NSApp.activate(ignoringOtherApps: false)
+                self.panel.makeKey()
+            }
+            return event
         }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel.isVisible else { return event }
@@ -572,6 +630,13 @@ final class MenuBarPanelController: NSObject {
                 case "5": self.settings.selectedTab = .settings; return nil
                 case "r": self.onRefresh(); return nil
                 case "p": self.togglePin(); return nil
+                case "f":
+                    if self.settings.selectedTab == .settings {
+                        NSApp.activate(ignoringOtherApps: false)
+                        self.panel.makeKey()
+                        NotificationCenter.default.post(name: Notification.Name("local.voltbar.focusSettingsSearch"), object: nil)
+                        return nil
+                    }
                 case "k":
                     let next: AwakeMode
                     switch self.keepAwake.mode {
@@ -596,6 +661,10 @@ final class MenuBarPanelController: NSObject {
         if let m = localKeyMonitor {
             NSEvent.removeMonitor(m)
             localKeyMonitor = nil
+        }
+        if let m = localClickMonitor {
+            NSEvent.removeMonitor(m)
+            localClickMonitor = nil
         }
     }
 }

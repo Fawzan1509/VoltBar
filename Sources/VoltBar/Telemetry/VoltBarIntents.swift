@@ -8,6 +8,37 @@ enum VoltBarIntentBridge {
     static weak var settings: AppSettings?
 }
 
+/// Active Focus Filter flag suppressing non-critical Dynamic Island HUD popups.
+enum VoltBarFocusFilterState {
+    private static let lock = NSLock()
+    private static var _suppress = false
+    static var suppressNonCriticalHUD: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _suppress }
+        set { lock.lock(); _suppress = newValue; lock.unlock() }
+    }
+}
+
+@available(macOS 14.0, *)
+struct VoltBarFocusFilterIntent: SetFocusFilterIntent {
+    static var title: LocalizedStringResource = "VoltBar HUD Filter"
+    static var description: IntentDescription? = IntentDescription("Optionally mute non-critical Dynamic Island popups while a Focus mode is active.")
+
+    @Parameter(title: "Suppress Non-Critical HUD Alerts", default: true)
+    var suppressNonCriticalHUD: Bool
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(
+            title: "VoltBar HUD",
+            subtitle: suppressNonCriticalHUD ? "Mute non-critical popups" : "Allow all popups"
+        )
+    }
+
+    func perform() async throws -> some IntentResult {
+        VoltBarFocusFilterState.suppressNonCriticalHUD = suppressNonCriticalHUD
+        return .result()
+    }
+}
+
 @available(macOS 14.0, *)
 enum KeepAwakeModeOption: String, AppEnum {
     case off

@@ -229,6 +229,14 @@ struct HistoryTab: View {
                             powerLegendRow
                         }
                     }
+                    .contextMenu {
+                        Button("Copy Chart as PNG") {
+                            copyChartPNG()
+                        }
+                        Button("Export Visible Range as CSV…") {
+                            exportVisibleCSV()
+                        }
+                    }
                 }
             }
 
@@ -885,6 +893,43 @@ struct HistoryTab: View {
         }
         .padding(2)
         .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func copyChartPNG() {
+        let snapChart = VStack(alignment: .leading, spacing: 6) {
+            Text("VoltBar · \(chartHeaderLabel)")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+            chartView
+                .frame(width: 340, height: 160)
+        }
+        .padding(14)
+        .background(Color(red: 0.09, green: 0.12, blue: 0.18), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+        let renderer = ImageRenderer(content: snapChart)
+        renderer.scale = 2.0
+        if let image = renderer.nsImage {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects([image])
+            settings.exportMessage = "Copied chart as PNG"
+        }
+    }
+
+    private func exportVisibleCSV() {
+        var lines = ["timestamp,percent,plugged_in,charging,power_w,temp_c,health_percent"]
+        let iso = ISO8601DateFormatter()
+        for s in samples {
+            let temp = s.temperatureC.map { String(format: "%.1f", $0) } ?? ""
+            let health = s.healthPercent.map(String.init) ?? ""
+            lines.append("\(iso.string(from: s.timestamp)),\(s.percent),\(s.isPluggedIn),\(s.isCharging),\(String(format: "%.2f", s.powerW)),\(temp),\(health)")
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "VoltBar-Visible-Range.csv"
+        panel.allowedContentTypes = [.commaSeparatedText]
+        if panel.runModal() == .OK, let url = panel.url {
+            try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+            settings.exportMessage = "Saved \(url.lastPathComponent)"
+        }
     }
 
     private func exportCSV() {

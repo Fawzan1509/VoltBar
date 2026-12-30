@@ -9,6 +9,8 @@ struct PowerTab: View {
     @EnvironmentObject private var healthLog: HealthLogStore
     @EnvironmentObject private var adapterProfiles: AdapterProfileStore
     @EnvironmentObject private var hardwareContext: HardwareContextMonitor
+    @EnvironmentObject private var nvmeReader: NVMeSMARTReader
+    @EnvironmentObject private var stressTester: ChargerStressTester
     @EnvironmentObject private var processEnergy: ProcessEnergyMonitor
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var uiState: UIState
@@ -208,10 +210,44 @@ struct PowerTab: View {
                     Divider().opacity(0.4).padding(.top, 6)
                     savedChargersSection
                 }
+
+                if snap.isPluggedIn || stressTester.lastResult != nil {
+                    Divider().opacity(0.4).padding(.top, 6)
+                    chargerStressSection
+                }
             }
 
-            SectionLabel(text: "Battery Wear")
-                .id("batteryWearSection")
+            HStack {
+                SectionLabel(text: "Battery Wear")
+                Spacer()
+                Menu {
+                    Button("Save PNG…") {
+                        BatteryPassportExporter.savePNG(snapshot: snap, careScore: history.careScore)
+                    }
+                    Button("Copy Image") {
+                        BatteryPassportExporter.copyImage(snapshot: snap, careScore: history.careScore)
+                    }
+                    Button("Copy Markdown") {
+                        BatteryPassportExporter.copyMarkdown(snapshot: snap, careScore: history.careScore)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.text.rectangle")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("Share Passport…")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(Color.primary.opacity(0.08), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Export privacy-safe Battery Passport PNG or Markdown")
+            }
+            .id("batteryWearSection")
             VoltCard(cornerRadius: 14, padding: 12) {
                 VStack(alignment: .leading, spacing: 8) {
                     statRow("macOS Health", snap.appleHealthPercent.map { "\($0)%" } ?? "—")
@@ -268,9 +304,160 @@ struct PowerTab: View {
                     }
                 }
             }
+
+            if settings.showSsdHealth, let ssd = nvmeReader.info {
+                SectionLabel(text: "SSD Health")
+                ssdHealthCard(ssd)
+            }
         }
         .onAppear {
             history.computeCareScoreIfNeeded()
+            if settings.showSsdHealth {
+                nvmeReader.refreshIfNeeded(force: false)
+            }
+        }
+    }
+
+    private var chargerStressSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if stressTester.isRunning {
+                HStack {
+                    Text("Stress Test · \(stressTester.elapsedSeconds)s / \(stressTester.totalSeconds)s")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .monospacedDigit()
+                    Spacer()
+                    Button {
+                        stressTester.stop(savePartial: true)
+                    } label: {
+                        Text("Stop")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.red.opacity(0.14), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                GeometryReader { geo in
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color.accentColor)
+                        .frame(width: max(4, geo.size.width * CGFloat(stressTester.progress)))
+                }
+                .frame(height: 5)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                Text(String(format: "Peak so far: %.1f W", stressTester.livePeakWatts))
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            } else {
+                Button {
+                    Haptics.alignment()
+                    stressTester.start(
+                        snapshotProvider: { monitor.snapshot },
+                        onSavePeak: { s, peak in
+                            if let adapter = s.adapter {
+                                adapterProfiles.recordPeakWatts(for: adapter, peakWatts: peak)
+                            }
+                        }
+                    )
+                } label: {
+                    let hovered = uiState.hoveredControl == "pwr.stress"
+                    HStack(spacing: 6) {
+                        Image(systemName: "bolt.badge.clock")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("Test Charger & Cable (3m)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(hovered ? 0.13 : 0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!snap.isPluggedIn)
+                .onHover { uiState.hoveredControl = $0 ? "pwr.stress" : (uiState.hoveredControl == "pwr.stress" ? nil : uiState.hoveredControl) }
+
+                if let res = stressTester.lastResult {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(String(format: "Peak %.1fW · Avg %.1fV (%.1f–%.1fV)%@", res.peakWatts, res.avgVoltageV, res.minVoltageV, res.maxVoltageV, res.tempRiseC.map { String(format: " · +%.1f°C", $0) } ?? ""))
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        if let note = res.throttledNote {
+                            Text(note)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(VoltPalette.onHoldAmber)
+                        }
+                        if snap.adapter != nil {
+                            Button {
+                                stressTester.savePeakToProfiles()
+                            } label: {
+                                Text("Save Peak to Charger Profile")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+        }
+    }
+
+    private func ssdHealthCard(_ ssd: NVMeSMARTInfo) -> some View {
+        let healthColor: Color = ssd.remainingHealthPercent >= 80 ? .green : (ssd.remainingHealthPercent >= 50 ? VoltPalette.onHoldAmber : VoltPalette.coralRed)
+        return VoltCard(cornerRadius: VoltBarMetrics.cardRadius, padding: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    Haptics.alignment()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        uiState.ssdExpanded.toggle()
+                    }
+                } label: {
+                    let hovered = uiState.hoveredControl == "pwr.ssd"
+                    HStack(spacing: 6) {
+                        Image(systemName: uiState.ssdExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12)
+                        Text("Internal NVMe SSD")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("\(ssd.remainingHealthPercent)% left")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(healthColor)
+                            .monospacedDigit()
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(healthColor.opacity(0.14), in: Capsule())
+                    }
+                    .padding(.vertical, 2)
+                    .hoverRowHighlight(hovered, cornerRadius: 6)
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { uiState.hoveredControl = $0 ? "pwr.ssd" : (uiState.hoveredControl == "pwr.ssd" ? nil : uiState.hoveredControl) }
+
+                if uiState.ssdExpanded {
+                    VStack(spacing: 6) {
+                        statRow("Life Used", "\(ssd.percentageUsed)%")
+                        statRow("Data Written (TBW)", String(format: "%.1f TB", ssd.totalWrittenTB))
+                        statRow("Power-On Hours", "\(ssd.powerOnHours.formatted()) hrs")
+                        if let t = ssd.temperatureC {
+                            statRow("SSD Temperature", settings.tempUnit.format(t, decimals: 0))
+                        }
+                    }
+                    .padding(.leading, 14)
+                }
+            }
         }
     }
 
@@ -513,6 +700,17 @@ struct PowerTab: View {
                     }
                     if let maxDis = stats.maxDischargeCurrentA {
                         statRow("Peak Discharge", String(format: "%.1f A", maxDis))
+                    }
+                    if let highSoc = stats.timeAtHighSocHours, !highSoc.isEmpty {
+                        let totalHrs = highSoc.reduce(0, +)
+                        let formatted = totalHrs >= 48 ? String(format: "%.0f hrs (%.0fd)", totalHrs, totalHrs / 24.0) : String(format: "%.1f hrs", totalHrs)
+                        statRow("Time at High SoC", formatted)
+                    }
+                    if let disc = stats.cellDisconnectCount {
+                        statRow("Cell Disconnects", "\(disc)")
+                    }
+                    if let fw = stats.gasGaugeFirmwareVersion {
+                        statRow("Gas Gauge FW", fw)
                     }
                 }
                 .padding(.leading, 14)
@@ -868,11 +1066,17 @@ struct PowerTab: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .contextMenu {
-                            Button("Rename…") {
+                            Button("Rename Charger…") {
                                 uiState.editingProfileName = profile.displayName
                                 uiState.editingProfileID = profile.id
                             }
-                            Button("Remove Profile", role: .destructive) {
+                            Button("Copy Specs") {
+                                let specs = "\(profile.displayName) · \(profile.ratedWatts)W · Peak \(String(format: "%.1fW", profile.peakObservedW)) · \(profile.sessionCount) sessions"
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(specs, forType: .string)
+                            }
+                            Divider()
+                            Button("Delete Profile", role: .destructive) {
                                 adapterProfiles.remove(id: profile.id)
                             }
                         }
@@ -910,6 +1114,17 @@ struct PowerTab: View {
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .contentTransition(uiState.popoverVisible ? .numericText() : .identity)
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("Copy Value") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(value, forType: .string)
+            }
+            Button("Copy Label & Value") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("\(label): \(value)", forType: .string)
+            }
         }
     }
 

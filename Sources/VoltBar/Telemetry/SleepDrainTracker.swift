@@ -46,6 +46,15 @@ final class SleepDrainTracker: ObservableObject {
         if let o = wakeObserver { nc.removeObserver(o) }
     }
 
+    func clearAll() {
+        sessions.removeAll()
+        lastSession = nil
+        UserDefaults.standard.removeObject(forKey: pendingKey)
+        if let fileURL {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
     private func registerObservers() {
         let nc = NSWorkspace.shared.notificationCenter
         sleepObserver = nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in

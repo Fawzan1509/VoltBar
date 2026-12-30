@@ -40,6 +40,14 @@ final class SessionAppTracker: ObservableObject {
         if let o = wakeObserver { nc.removeObserver(o) }
     }
 
+    func clearAll() {
+        apps.removeAll()
+        activeSince = nil
+        currentBundleID = nil
+        currentAppName = nil
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+
     func updatePowerState(isPluggedIn: Bool) {
         let nowUnplugged = !isPluggedIn
         if nowUnplugged && !isUnplugged {

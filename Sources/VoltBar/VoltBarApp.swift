@@ -16,6 +16,8 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
     private var adapterProfiles: AdapterProfileStore!
     private var webhooks: WebhookManager!
     private var hardwareContext: HardwareContextMonitor!
+    private var nvmeReader: NVMeSMARTReader!
+    private var stressTester: ChargerStressTester!
     private var sessionApps: SessionAppTracker!
     private var hudController: FloatingHUDController!
     private var notchHUD: NotchHUDController!
@@ -73,9 +75,11 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
         adapterProfiles = AdapterProfileStore()
         webhooks = WebhookManager()
         hardwareContext = HardwareContextMonitor()
+        nvmeReader = NVMeSMARTReader()
+        stressTester = ChargerStressTester()
         sessionApps = SessionAppTracker()
         hudController = FloatingHUDController(settings: settings)
-        notchHUD = NotchHUDController(accessibility: accessibility)
+        notchHUD = NotchHUDController(accessibility: accessibility, settings: settings)
         plugHUD = PlugHUDController(settings: settings, accessibility: accessibility, notchHUD: notchHUD)
         criticalController = CriticalAlertController(settings: settings)
         airpodsHUD = AirPodsConnectHUD(settings: settings, notchHUD: notchHUD)
@@ -197,6 +201,8 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
             adapterProfiles: adapterProfiles,
             webhooks: webhooks,
             hardwareContext: hardwareContext,
+            nvmeReader: nvmeReader,
+            stressTester: stressTester,
             sessionApps: sessionApps,
             localSync: localSync,
             sleepTracker: sleepTracker,
@@ -207,6 +213,9 @@ final class VoltBarApp: NSObject, NSApplicationDelegate {
                 self?.monitor.refresh()
                 if self?.settings.selectedTab == .power {
                     self?.hardwareContext.refresh()
+                    if self?.settings.showSsdHealth == true {
+                        self?.nvmeReader.refreshIfNeeded(force: true)
+                    }
                 }
                 if self?.uiState.sleepBlockersExpanded == true {
                     self?.keepAwake.refreshSleepBlockers()

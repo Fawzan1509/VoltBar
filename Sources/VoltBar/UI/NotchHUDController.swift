@@ -72,7 +72,7 @@ enum NotchEvent: Equatable {
 }
 
 final class NotchHUDViewModel: ObservableObject {
-    @Published var metrics: NotchMetrics = NotchGeometry.resolve()
+    @Published var metrics: NotchMetrics = NotchGeometry.resolve() ?? NotchGeometry.fallbackMetrics()
     @Published var event: NotchEvent? = nil
     @Published var isExpanded: Bool = false
     @Published var contentVisible: Bool = false
@@ -80,38 +80,53 @@ final class NotchHUDViewModel: ObservableObject {
     @Published var reduceMotion: Bool = false
 }
 
-/// GPU-accelerated top-anchored Dynamic Island view.
-/// Renders shell and content at fixed final target size and animates purely with
-/// `.scaleEffect(..., anchor: .top)` and `.opacity(...)` — zero layout thrashing,
-/// zero text reflow, and zero WindowServer buffer reallocation at 120Hz ProMotion.
+/// GPU-accelerated top-anchored Dynamic Island view supporting both:
+/// 1. Built-in notched MacBook displays (`NotchShape` fused into physical bezel)
+/// 2. External / non-notched displays (purpose-built floating pure-black pill with zero fake camera gap)
 struct NotchIslandView: View {
     @ObservedObject var model: NotchHUDViewModel
     var onHoverChanged: (Bool) -> Void
     var onDismiss: () -> Void
 
+    private var isExternal: Bool {
+        model.metrics.presentationStyle == .externalFloatingIsland
+    }
+
     private var topEar: CGFloat {
-        guard model.metrics.hasNotch, let ev = model.event else { return 0 }
+        guard !isExternal, let ev = model.event else { return 0 }
         return ev.mode == .compactWing ? 10 : 12
     }
 
     private var bottomRadius: CGFloat {
-        guard let ev = model.event else { return model.metrics.hasNotch ? 15 : 18 }
-        if !model.metrics.hasNotch {
-            return ev.mode == .compactWing ? 18 : 24
+        guard let ev = model.event else { return isExternal ? 19 : 15 }
+        if isExternal {
+            return ev.mode == .compactWing ? 19 : 26
         }
         return ev.mode == .compactWing ? 15 : 24
     }
 
     private var targetWidth: CGFloat {
-        let earPair: CGFloat = model.metrics.hasNotch ? (topEar * 2) : 0
         guard let ev = model.event else {
-            return model.metrics.hasNotch ? (model.metrics.notchWidth + earPair) : 112
+            return isExternal ? 220 : (model.metrics.notchWidth + topEar * 2)
         }
+        if isExternal {
+            switch ev.mode {
+            case .compactWing:
+                if case .compact(_, _, _, let leftText, let rightText, let rightAccentText, _) = ev {
+                    let lc = (leftText?.count ?? 0) * 7 + 28
+                    let rc = (rightText.count + (rightAccentText.map { $0.count + 3 } ?? 0)) * 7 + 16
+                    return max(210, min(268, CGFloat(lc + rc + 44)))
+                }
+                return 236
+            case .expandedIsland:
+                return ev.isPersistentCritical ? 360 : 342
+            }
+        }
+        let earPair = topEar * 2
         switch ev.mode {
         case .compactWing:
             let wing = ev.compactWingWidth
-            let centerW = model.metrics.hasNotch ? model.metrics.notchWidth : 12
-            return min(model.metrics.hostWidth - 24, earPair + wing + centerW + wing)
+            return min(model.metrics.hostWidth - 24, earPair + wing + model.metrics.notchWidth + wing)
         case .expandedIsland:
             let minNeeded = model.metrics.notchWidth + earPair + 116
             return min(model.metrics.hostWidth - 24, max(minNeeded, ev.expandedWidth))
@@ -120,32 +135,31 @@ struct NotchIslandView: View {
 
     private var targetHeight: CGFloat {
         guard let ev = model.event else {
-            return model.metrics.hasNotch ? model.metrics.notchHeight : 28
+            return isExternal ? 38 : model.metrics.notchHeight
+        }
+        if isExternal {
+            switch ev.mode {
+            case .compactWing: return 38
+            case .expandedIsland: return ev.isPersistentCritical ? 86 : 78
+            }
         }
         switch ev.mode {
-        case .compactWing:
-            return model.metrics.hasNotch ? (model.metrics.notchHeight + 4) : 36
-        case .expandedIsland:
-            return (model.metrics.hasNotch ? model.metrics.notchHeight : 10) + ev.expandedContentHeight
+        case .compactWing: return model.metrics.notchHeight + 4
+        case .expandedIsland: return model.metrics.notchHeight + ev.expandedContentHeight
         }
-    }
-
-    private var collapsedWidth: CGFloat {
-        model.metrics.hasNotch ? (model.metrics.notchWidth + topEar * 2) : 112
-    }
-
-    private var collapsedHeight: CGFloat {
-        model.metrics.hasNotch ? model.metrics.notchHeight : 28
     }
 
     private var shellScaleX: CGFloat {
         if model.reduceMotion || model.isExpanded { return 1.0 }
-        return max(0.25, min(1.0, collapsedWidth / max(1, targetWidth)))
+        if isExternal { return 0.48 }
+        let collapsedW = model.metrics.notchWidth + topEar * 2
+        return max(0.25, min(1.0, collapsedW / max(1, targetWidth)))
     }
 
     private var shellScaleY: CGFloat {
         if model.reduceMotion || model.isExpanded { return 1.0 }
-        return max(0.25, min(1.0, collapsedHeight / max(1, targetHeight)))
+        if isExternal { return 0.58 }
+        return max(0.25, min(1.0, model.metrics.notchHeight / max(1, targetHeight)))
     }
 
     private var isCritical: Bool {
@@ -156,26 +170,30 @@ struct NotchIslandView: View {
         let shape = NotchShape(
             topEarRadius: topEar,
             bottomCornerRadius: bottomRadius,
-            isFloating: !model.metrics.hasNotch
+            isFloating: isExternal
         )
 
         ZStack(alignment: .top) {
             Color.clear
             ZStack(alignment: .top) {
-                // Pure-black NotchShape shell fixed at target size, scaled GPU-only from top center
                 shape
                     .fill(Color.black)
                     .overlay {
                         if isCritical {
                             shape.strokeBorder(Color.red.opacity(0.88), lineWidth: 1.25)
+                        } else if isExternal {
+                            shape.strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.16), Color.white.opacity(0.06)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.75
+                            )
                         } else {
                             shape.strokeBorder(
                                 LinearGradient(
-                                    colors: [
-                                        .clear,
-                                        Color.white.opacity(0.05),
-                                        Color.white.opacity(0.08)
-                                    ],
+                                    colors: [.clear, Color.white.opacity(0.05), Color.white.opacity(0.08)],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 ),
@@ -185,12 +203,11 @@ struct NotchIslandView: View {
                     }
                     .frame(width: targetWidth, height: targetHeight)
                     .scaleEffect(x: shellScaleX, y: shellScaleY, anchor: .top)
-                    .opacity(model.reduceMotion ? (model.isExpanded ? 1.0 : 0.0) : 1.0)
+                    .opacity(isExternal || model.reduceMotion ? (model.isExpanded ? 1.0 : 0.0) : 1.0)
 
-                // Inner content rendered at FIXED final target size with GPU-only scale + opacity (no reflow, no blur pass)
                 if let ev = model.event {
                     contentView(for: ev)
-                        .frame(width: targetWidth, height: targetHeight, alignment: .top)
+                        .frame(width: targetWidth, height: targetHeight, alignment: isExternal ? .center : .top)
                         .clipShape(shape)
                         .scaleEffect(
                             x: model.reduceMotion ? 1.0 : (model.isExpanded ? 1.0 : 0.86),
@@ -202,10 +219,10 @@ struct NotchIslandView: View {
             }
             .compositingGroup()
             .shadow(
-                color: Color.black.opacity(model.isExpanded ? 0.38 : 0.0),
-                radius: 11,
+                color: Color.black.opacity(model.isExpanded ? (isExternal ? 0.42 : 0.38) : 0.0),
+                radius: isExternal ? 14 : 11,
                 x: 0,
-                y: 5
+                y: isExternal ? 6 : 5
             )
             .frame(width: targetWidth, height: targetHeight, alignment: .top)
             .contentShape(shape)
@@ -225,57 +242,96 @@ struct NotchIslandView: View {
     private func contentView(for ev: NotchEvent) -> some View {
         switch ev {
         case .compact(_, let icon, let accent, let leftText, let rightText, let rightAccentText, _):
-            let earInset: CGFloat = model.metrics.hasNotch ? topEar : 10
-            let centerW: CGFloat = model.metrics.hasNotch ? model.metrics.notchWidth : 10
-            let wingW = ev.compactWingWidth
-            let h = model.metrics.hasNotch ? (model.metrics.notchHeight + 4) : 36
+            if isExternal {
+                HStack(spacing: 12) {
+                    HStack(spacing: 5) {
+                        Image(systemName: icon)
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(accent)
+                        if let leftText, !leftText.isEmpty {
+                            Text(leftText)
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                    }
 
-            HStack(spacing: 0) {
-                // Left wing: hugs hardware notch cleanly with semantic icon + primary metric
-                HStack(spacing: 4) {
-                    Image(systemName: icon)
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(accent)
-                    if let leftText, !leftText.isEmpty {
-                        Text(leftText)
+                    Rectangle()
+                        .fill(Color.white.opacity(0.14))
+                        .frame(width: 1, height: 15)
+
+                    HStack(spacing: 3) {
+                        Text(rightText)
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                        if let rightAccentText, !rightAccentText.isEmpty {
+                            Text("·")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.42))
+                            Text(rightAccentText)
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundStyle(accent)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                let earInset: CGFloat = topEar
+                let centerW: CGFloat = model.metrics.notchWidth
+                let wingW = ev.compactWingWidth
+                let h = model.metrics.notchHeight + 4
+
+                HStack(spacing: 0) {
+                    HStack(spacing: 4) {
+                        Image(systemName: icon)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(accent)
+                        if let leftText, !leftText.isEmpty {
+                            Text(leftText)
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.trailing, 8)
+                    .frame(width: wingW, height: h, alignment: .center)
+
+                    Spacer().frame(width: centerW)
+
+                    HStack(spacing: 3) {
+                        Text(rightText)
                             .font(.system(size: 12, weight: .semibold, design: .rounded))
                             .foregroundStyle(.white)
                             .monospacedDigit()
                             .lineLimit(1)
+                        if let rightAccentText, !rightAccentText.isEmpty {
+                            Text("·")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.42))
+                            Text(rightAccentText)
+                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(accent)
+                                .lineLimit(1)
+                        }
                     }
+                    .padding(.leading, 6)
+                    .frame(width: wingW, height: h, alignment: .center)
                 }
-                .padding(.trailing, model.metrics.hasNotch ? 8 : 2)
-                .frame(width: wingW, height: h, alignment: model.metrics.hasNotch ? .center : .leading)
-
-                // Exact reserved hardware notch zone locked strictly to screen.frame.midX
-                Spacer().frame(width: centerW)
-
-                // Right wing: crisp 12.5 pt monospaced readout with subtle white / accent split
-                HStack(spacing: 3) {
-                    Text(rightText)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                    if let rightAccentText, !rightAccentText.isEmpty {
-                        Text("·")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.42))
-                        Text(rightAccentText)
-                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(accent)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.leading, model.metrics.hasNotch ? 6 : 2)
-                .frame(width: wingW, height: h, alignment: model.metrics.hasNotch ? .center : .trailing)
+                .padding(.horizontal, earInset)
+                .frame(height: h, alignment: .center)
             }
-            .padding(.horizontal, earInset)
-            .frame(height: h, alignment: .center)
 
         case .airPods(let device):
             VStack(spacing: 0) {
-                Spacer().frame(height: model.metrics.hasNotch ? model.metrics.notchHeight : 8)
+                if !isExternal {
+                    Spacer().frame(height: model.metrics.notchHeight)
+                }
                 HStack(spacing: 12) {
                     HStack(spacing: 8) {
                         Image(systemName: device.kind == .headphones ? "headphones" : "airpodspro")
@@ -303,13 +359,16 @@ struct NotchIslandView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, isExternal ? 16 : 24)
+                .padding(.vertical, isExternal ? 12 : 0)
                 .frame(maxHeight: .infinity)
             }
 
         case .alert(_, let title, let subtitle, let pillText, let icon, let accent, _):
             VStack(spacing: 0) {
-                Spacer().frame(height: model.metrics.hasNotch ? model.metrics.notchHeight : 8)
+                if !isExternal {
+                    Spacer().frame(height: model.metrics.notchHeight)
+                }
                 HStack(spacing: 10) {
                     Image(systemName: icon)
                         .font(.system(size: 15, weight: .semibold))
@@ -340,13 +399,16 @@ struct NotchIslandView: View {
                             .background(accent.opacity(0.18), in: Capsule())
                     }
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, isExternal ? 16 : 24)
+                .padding(.vertical, isExternal ? 12 : 0)
                 .frame(maxHeight: .infinity)
             }
 
         case .critical(let percent, let minutesLeft):
             VStack(spacing: 0) {
-                Spacer().frame(height: model.metrics.hasNotch ? model.metrics.notchHeight : 8)
+                if !isExternal {
+                    Spacer().frame(height: model.metrics.notchHeight)
+                }
                 HStack(spacing: 10) {
                     Image(systemName: "battery.0percent")
                         .font(.system(size: 16, weight: .bold))
@@ -381,7 +443,8 @@ struct NotchIslandView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, isExternal ? 16 : 24)
+                .padding(.vertical, isExternal ? 12 : 0)
                 .frame(maxHeight: .infinity)
             }
         }
@@ -421,20 +484,22 @@ struct NotchIslandView: View {
 final class NotchHUDController: ObservableObject {
     private let model = NotchHUDViewModel()
     private let accessibility: AccessibilityMonitor
+    private weak var settings: AppSettings?
     private var panel: NSPanel?
     private var dismissWorkItem: DispatchWorkItem?
     private var collapseWorkItem: DispatchWorkItem?
     private var screenObserver: NSObjectProtocol?
     private var previewStep = 0
 
-    init(accessibility: AccessibilityMonitor) {
+    init(accessibility: AccessibilityMonitor, settings: AppSettings? = nil) {
         self.accessibility = accessibility
+        self.settings = settings
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.updateGeometry()
+            self?.updateGeometryIfNeeded()
         }
     }
 
@@ -465,8 +530,14 @@ final class NotchHUDController: ObservableObject {
         }
     }
 
-    /// Cycles between Compact Wing (Plug-In), Expanded Island (AirPods), and Expanded Island (Alert) previews for testing camera clearance.
-    func previewCycle() {
+    /// Cycles between Compact Wing (Plug-In), Expanded Island (AirPods), and Expanded Island (Alert) previews.
+    /// Returns an inline status message if suppressed in clamshell mode with external HUD disabled.
+    @discardableResult
+    func previewCycle() -> String? {
+        let allowExternal = settings?.hudExternalMonitorsEnabled ?? true
+        guard NotchGeometry.resolve(allowExternal: allowExternal) != nil else {
+            return "External monitor HUD is turned off"
+        }
         let step = previewStep % 3
         previewStep += 1
         switch step {
@@ -506,11 +577,14 @@ final class NotchHUDController: ObservableObject {
                 duration: 4.0
             ))
         }
+        return nil
     }
 
-    private func ensurePanel() -> NSPanel {
-        if let panel { return panel }
-        let metrics = NotchGeometry.resolve()
+    private func ensurePanel(metrics: NotchMetrics) -> NSPanel {
+        if let panel {
+            panel.sharingType = (settings?.hideHudFromScreenCapture == true) ? .none : .readOnly
+            return panel
+        }
         model.metrics = metrics
         let view = NotchIslandView(
             model: model,
@@ -537,29 +611,49 @@ final class NotchHUDController: ObservableObject {
         p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 3)
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         p.hidesOnDeactivate = false
+        p.sharingType = (settings?.hideHudFromScreenCapture == true) ? .none : .readOnly
         p.contentView = hosting
         self.panel = p
         return p
     }
 
     private func updateGeometryIfNeeded() {
-        let metrics = NotchGeometry.resolve()
+        let allowExternal = settings?.hudExternalMonitorsEnabled ?? true
+        guard let metrics = NotchGeometry.resolve(allowExternal: allowExternal) else {
+            return
+        }
         guard metrics != model.metrics else { return }
         model.metrics = metrics
         panel?.setFrame(metrics.panelFrame, display: false)
     }
 
-    private func updateGeometry() {
-        updateGeometryIfNeeded()
-    }
-
     private func presentOnMain(_ event: NotchEvent) {
+        // Focus Filter & Display Mirroring suppression (Critical Battery ALWAYS breaks through!)
+        if !event.isPersistentCritical {
+            if VoltBarFocusFilterState.suppressNonCriticalHUD {
+                return
+            }
+            if settings?.suppressHudWhenMirroring == true && CGDisplayIsInMirrorSet(CGMainDisplayID()) != 0 {
+                return
+            }
+        }
+
+        let allowExternal = settings?.hudExternalMonitorsEnabled ?? true
+        guard let metrics = NotchGeometry.resolve(allowExternal: allowExternal) else {
+            // Clamshell mode with external HUD disabled
+            return
+        }
+
         dismissWorkItem?.cancel()
         dismissWorkItem = nil
         collapseWorkItem?.cancel()
         collapseWorkItem = nil
 
-        let p = ensurePanel()
+        let p = ensurePanel(metrics: metrics)
+        if metrics != model.metrics {
+            model.metrics = metrics
+            p.setFrame(metrics.panelFrame, display: false)
+        }
         model.reduceMotion = accessibility.reduceMotion
 
         if case .critical = event {

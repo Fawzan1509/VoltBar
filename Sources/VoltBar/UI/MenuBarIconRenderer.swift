@@ -36,6 +36,27 @@ enum MenuBarIconRenderer {
         return image
     }
 
+    /// Renders a crisp 2× Retina two-line vertically stacked menu bar template image (22 pt height).
+    static func renderStacked(top: String, bottom: String) -> NSImage {
+        let topFont = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .semibold)
+        let botFont = NSFont.monospacedDigitSystemFont(ofSize: 8.2, weight: .medium)
+        let topAttrs: [NSAttributedString.Key: Any] = [.font: topFont, .foregroundColor: NSColor.black]
+        let botAttrs: [NSAttributedString.Key: Any] = [.font: botFont, .foregroundColor: NSColor.black.withAlphaComponent(0.78)]
+        let topStr = NSAttributedString(string: top, attributes: topAttrs)
+        let botStr = NSAttributedString(string: bottom, attributes: botAttrs)
+        let width = ceil(max(topStr.size().width, botStr.size().width)) + 2
+        let height: CGFloat = 22
+        let img = NSImage(size: NSSize(width: max(24, width), height: height), flipped: false) { rect in
+            let ts = topStr.size()
+            let bs = botStr.size()
+            topStr.draw(at: NSPoint(x: rect.width - ts.width - 1, y: 10.6))
+            botStr.draw(at: NSPoint(x: rect.width - bs.width - 1, y: 1.6))
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
     // MARK: - 4. Live Mini-Sparkline (6 rounded vertical bars)
 
     private static func drawSparkline(in rect: NSRect, watts: [Double], snapshot: BatterySnapshot) {
@@ -76,9 +97,9 @@ enum MenuBarIconRenderer {
 
     private static func drawVoltRing(in rect: NSRect, progress: CGFloat, snapshot: BatterySnapshot) {
         let center = NSPoint(x: rect.midX, y: rect.midY)
-        // 14.5 pt outer diameter with 1.5 pt stroke => centerline radius = 6.5 pt
+        // 14.5 pt outer diameter with 1.55 pt stroke (crisp on transparent macOS 26/27 menu bars)
         let radius: CGFloat = 6.5
-        let stroke: CGFloat = 1.5
+        let stroke: CGFloat = 1.55
 
         // Track circle (28% opacity)
         let track = NSBezierPath()
@@ -153,7 +174,7 @@ enum MenuBarIconRenderer {
             NSColor.black.setFill()
             bolt.fill()
         } else {
-            bolt.lineWidth = 1.4
+            bolt.lineWidth = 1.55
             NSColor.black.setStroke()
             bolt.stroke()
 
@@ -170,7 +191,7 @@ enum MenuBarIconRenderer {
     private static func drawPowerGauge(in rect: NSRect, progress: CGFloat, snapshot: BatterySnapshot) {
         let center = NSPoint(x: rect.midX, y: rect.midY - 0.5)
         let radius: CGFloat = 6.5
-        let stroke: CGFloat = 1.5
+        let stroke: CGFloat = 1.55
         let startAngle: CGFloat = 210
         let trackEndAngle: CGFloat = -30 // 240° sweep clockwise
 

@@ -8,6 +8,7 @@ struct PopoverRootView: View {
     @EnvironmentObject private var monitor: BatteryMonitor
     @EnvironmentObject private var peripherals: PeripheralMonitor
     @EnvironmentObject private var hardwareContext: HardwareContextMonitor
+    @EnvironmentObject private var nvmeReader: NVMeSMARTReader
     @EnvironmentObject private var processEnergy: ProcessEnergyMonitor
     @EnvironmentObject private var localSync: LocalSyncManager
     @EnvironmentObject private var keepAwake: KeepAwakeManager
@@ -96,6 +97,9 @@ struct PopoverRootView: View {
             }
             if newTab == .power {
                 hardwareContext.refresh()
+                if settings.showSsdHealth {
+                    nvmeReader.refreshIfNeeded(force: false)
+                }
                 if uiState.popoverVisible {
                     processEnergy.start()
                 }
@@ -109,14 +113,15 @@ struct PopoverRootView: View {
         HStack(spacing: 7) {
             HStack(spacing: 6) {
                 Image(systemName: "bolt.fill")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.system(size: 12.5, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: 22, height: 22)
-                    .background(accent.gradient, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .frame(width: 24, height: 24)
+                    .background(accent.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                 Text("VoltBar")
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
             }
+            .frame(height: 26, alignment: .center)
 
             Spacer(minLength: 4)
 
@@ -128,6 +133,7 @@ struct PopoverRootView: View {
                 headerChromeButtons
             }
         }
+        .frame(height: 26)
     }
 
     @ViewBuilder
@@ -145,9 +151,8 @@ struct PopoverRootView: View {
                         .monospacedDigit()
                 }
                 .foregroundStyle(.orange)
-                .frame(minWidth: 58, alignment: .center)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
+                .frame(minWidth: 58, minHeight: 26, maxHeight: 26, alignment: .center)
+                .padding(.horizontal, 8)
 
                 if #available(macOS 26.0, *) {
                     badge
@@ -169,14 +174,13 @@ struct PopoverRootView: View {
                 let hovered = uiState.hoveredControl == "hdr.glass"
                 let inner = HStack(spacing: 4) {
                     Image(systemName: settings.liquidGlassEnabled ? "sparkles" : "square.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 12, weight: .medium))
                     Text(settings.liquidGlassEnabled ? "Glass" : "Solid")
                         .font(.system(size: 10.5, weight: .semibold))
                 }
                 .foregroundStyle(settings.liquidGlassEnabled ? Color.accentColor : Color.secondary)
-                .frame(minWidth: 54, alignment: .center)
+                .frame(minWidth: 56, minHeight: 26, maxHeight: 26, alignment: .center)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 5)
                 .background(
                     settings.liquidGlassEnabled
                         ? Color.accentColor.opacity(hovered ? 0.22 : 0.14)
@@ -202,7 +206,7 @@ struct PopoverRootView: View {
             Button(action: onTogglePin) {
                 let hovered = uiState.hoveredControl == "hdr.pin"
                 let inner = Image(systemName: uiState.isPinned ? "pin.fill" : "pin")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(uiState.isPinned ? Color.accentColor : (hovered ? Color.primary : Color.secondary))
                     .frame(width: 26, height: 26)
                     .background(
@@ -234,7 +238,7 @@ struct PopoverRootView: View {
             Button(action: onRefresh) {
                 let hovered = uiState.hoveredControl == "hdr.refresh"
                 let inner = Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(hovered ? Color.primary : Color.secondary)
                     .frame(width: 26, height: 26)
                     .background(
