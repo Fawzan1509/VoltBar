@@ -51,7 +51,7 @@ voltbar devices --json
 ## Install
 
 ### Option 1: Prebuilt DMG (Recommended)
-1. Download `VoltBar-v2.1.0-arm64.dmg` (or latest `.dmg`) from [GitHub Releases](https://github.com/Fawzan1509/VoltBar/releases).
+1. Download `VoltBar-v2.3.0-arm64.dmg` (or latest `.dmg`) from [GitHub Releases](https://github.com/Fawzan1509/VoltBar/releases).
 2. Open it and drag **VoltBar.app** into **Applications**.
 3. Because community builds are ad-hoc signed, right-click **VoltBar.app** → **Open** on first launch, or run:
    ```bash
